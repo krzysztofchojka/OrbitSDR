@@ -1,0 +1,12 @@
+{
+  "name": "Viterbi K=5 rate 1/3",
+  "chain": "chains/fec-viterbi-k5-r13.json",
+  "seconds": 8,
+  "expect": [
+    {
+      "block": 9,
+      "contains": "(0 errors in",
+      "min_matches": 3
+    }
+  ]
+}

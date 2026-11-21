@@ -100,6 +100,9 @@ Decoded messages are logged in the settings folder (`digitalvoice.log`, `ism.log
   - transmitters from the SatNOGS DB with **Track freq** (tune once) or **Track Doppler** (follow the pass). You choose the receiver (tab) and what is tuned: its tuner or a decoder's channel (a chosen decoder, or automatically the one the transmitter needs). Tracking keeps working while another tab is shown, so SSTV from the ISS decodes while you listen to something else. Manual fine tuning during tracking is kept as an offset,
   - TLEs are cached for offline use: refreshed after 24 hours, marked stale after 4 days.
 
+- **Signal pipelines (`+ Pipeline`):** a node editor for your own decoders, in the spirit of GNU Radio Companion, with every block's output visible live. A chain can be a decoder of its own: a Tune block (its frequency, Doppler from the satellite tracker), a Message log, positions on the map. It talks to the outside world over UDP, TCP, ZeroMQ (GNU Radio's ZMQ blocks), KISS TCP (APRSIS32, Xastir), MQTT (Home Assistant) and JSON lines, and reads recordings (WAV, SigMF, raw cf32 / cs16 / cs8 / cu8). Error correction for any code: Viterbi (any K, rate, puncturing), Reed-Solomon (any n, k), BCH, Golay. Logic goes into Lua scripts (with `dsp.*` functions in C), heavy DSP into native plugins (`sdk/orbitsdr_plugin.h`), repeated parts into subchains. Guide: [docs/pipeline.md](docs/pipeline.md).
+- **Headless mode:** `orbitsdr --run CHAIN --source rtlsdr --freq ... --chan-width ...` runs a pipeline without the window (a Raspberry Pi at the antenna); `orbitsdr --test tests/vectors` runs the test vectors (also in CI).
+
 <details>
 <summary><b>ISM decoder details</b></summary>
 

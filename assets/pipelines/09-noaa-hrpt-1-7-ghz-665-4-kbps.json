@@ -21,7 +21,8 @@
     {"id": 12, "type": "image", "x": 1170, "y": 470},
     {"id": 13, "type": "framelines", "x": 1640, "y": 250, "params": {"nb": 10, "first": 753, "stride": 5, "count": 2048, "lev": 0}},
     {"id": 14, "type": "image", "x": 1640, "y": 470},
-    {"id": 15, "type": "constel", "x": 20, "y": 250, "params": {"dec": 16}}
+    {"id": 15, "type": "constel", "x": 20, "y": 250, "params": {"dec": 16}},
+    {"id": 20, "type": "tune", "x": 40, "y": 880, "params": {"f": 1698.0, "w": 1600000, "when": 1, "dop": 1}}
   ],
   "links": [
     {"from": 1, "out": 0, "to": 2, "in": 0},

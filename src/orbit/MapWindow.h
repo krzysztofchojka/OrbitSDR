@@ -123,6 +123,7 @@ public:
         for (int i = 0; i < MASK_KINDS; i++) showKind[i] = (kinds >> i) & 1;
         showKind[(int)PosKind::HF] = s.getBool("map_pos_hf", true);   // added later: own key, on by default
         showKind[(int)PosKind::TETRA] = true;   // rare: always shown, no toolbar toggle
+        showKind[(int)PosKind::PIPE] = true;    // a pipeline's own positions: always shown
         showKind[(int)PosKind::MESH] = s.getBool("map_pos_mesh", true);
         posWindowIdx = std::clamp(s.getInt("map_pos_window", 2), 0, (int)POS_WINDOWS.size() - 1);
         syncPanelFromState();
@@ -188,7 +189,7 @@ private:
     int baseLayer = 0;          // 0 satellite photos, 1 street map, 2 Blue Marble only
     bool placeNames = true;     // borders + names over the photos
     std::set<int> layersDrawn;  // for the attribution line
-    bool showKind[(int)PosKind::Count] = {true, true, true, true, true, true, true};
+    bool showKind[(int)PosKind::Count] = {true, true, true, true, true, true, true, true};
     int posWindowIdx = 2;
     inline static const std::vector<std::pair<double, const char*>> POS_WINDOWS = {
         {15 * 60.0, "15 min"}, {3600.0, "1 h"}, {6 * 3600.0, "6 h"}, {24 * 3600.0, "24 h"}, {1e12, "all"}};
@@ -1247,6 +1248,7 @@ private:
         case PosKind::HF: return Icon::Tower;
         case PosKind::TETRA: return Icon::Person;   // a handheld / vehicle radio
         case PosKind::MESH: return Icon::Person;    // (drawn as its badge when it has one)
+        case PosKind::PIPE: if (p.symCode == 0) return Icon::Diamond; break;   // APRS-style symbol: as APRS
         default: break;
         }
         const std::string n = aprspos::symbolName(p.symTable, p.symCode);
@@ -1270,6 +1272,7 @@ private:
         case PosKind::HF: return sf::Color(120, 235, 140);
         case PosKind::TETRA: return sf::Color::White;
         case PosKind::MESH: return sf::Color(103, 234, 148);   // Meshtastic green
+        case PosKind::PIPE: return sf::Color(255, 150, 40);    // pipelines: their orange
         default: return sf::Color::White;
         }
     }

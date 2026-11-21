@@ -1,0 +1,16 @@
+{
+  "name": "XOR encrypt / decrypt (lab preset)",
+  "chain": "../../assets/pipelines/29-lab-xor-encrypt-decrypt.json",
+  "seconds": 8,
+  "expect": [
+    {
+      "block": 8,
+      "contains": "MEET AT 0900",
+      "min_matches": 3
+    },
+    {
+      "block": 6,
+      "not_contains": "MEET AT"
+    }
+  ]
+}

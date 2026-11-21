@@ -1,0 +1,12 @@
+{
+  "name": "Equalizer (LMS, BPSK) undoes a multipath channel",
+  "chain": "chains/dsp-equalizer.json",
+  "seconds": 8,
+  "expect": [
+    {
+      "block": 10,
+      "contains": "(0 errors in",
+      "min_matches": 3
+    }
+  ]
+}

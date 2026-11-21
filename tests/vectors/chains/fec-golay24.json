@@ -1,0 +1,105 @@
+{
+ "name": "Golay (24,12) corrects bit errors",
+ "nodes": [
+  {
+   "id": 1,
+   "type": "input",
+   "x": 0,
+   "y": 0,
+   "params": {}
+  },
+  {
+   "id": 2,
+   "type": "bitsrc",
+   "x": 0,
+   "y": 60,
+   "params": {
+    "rate": 9600,
+    "k": 0
+   }
+  },
+  {
+   "id": 3,
+   "type": "golay",
+   "x": 230,
+   "y": 60,
+   "params": {
+    "len": 0,
+    "mode": 1
+   }
+  },
+  {
+   "id": 4,
+   "type": "biterr",
+   "x": 460,
+   "y": 60,
+   "params": {
+    "p": 0.005
+   }
+  },
+  {
+   "id": 5,
+   "type": "golay",
+   "x": 690,
+   "y": 60,
+   "params": {
+    "len": 0,
+    "mode": 0
+   }
+  },
+  {
+   "id": 6,
+   "type": "ber",
+   "x": 920,
+   "y": 60,
+   "params": {
+    "every": 1
+   }
+  },
+  {
+   "id": 7,
+   "type": "text",
+   "x": 0,
+   "y": 220,
+   "params": {}
+  }
+ ],
+ "links": [
+  {
+   "from": 2,
+   "out": 0,
+   "to": 3,
+   "in": 0
+  },
+  {
+   "from": 3,
+   "out": 0,
+   "to": 4,
+   "in": 0
+  },
+  {
+   "from": 4,
+   "out": 0,
+   "to": 5,
+   "in": 0
+  },
+  {
+   "from": 2,
+   "out": 0,
+   "to": 6,
+   "in": 0
+  },
+  {
+   "from": 5,
+   "out": 0,
+   "to": 6,
+   "in": 1
+  },
+  {
+   "from": 6,
+   "out": 0,
+   "to": 7,
+   "in": 0
+  }
+ ]
+}

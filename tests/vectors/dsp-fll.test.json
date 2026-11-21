@@ -1,0 +1,12 @@
+{
+  "name": "FLL band-edge removes a 1.5 kHz offset",
+  "chain": "chains/dsp-fll.json",
+  "seconds": 8,
+  "expect": [
+    {
+      "block": 10,
+      "contains": "(0 errors in",
+      "min_matches": 3
+    }
+  ]
+}

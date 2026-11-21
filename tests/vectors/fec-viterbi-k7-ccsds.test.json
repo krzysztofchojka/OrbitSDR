@@ -1,0 +1,12 @@
+{
+  "name": "Viterbi K=7 1/2 CCSDS (0x4F 0x6D) through noise",
+  "chain": "chains/fec-viterbi-k7-ccsds.json",
+  "seconds": 8,
+  "expect": [
+    {
+      "block": 9,
+      "contains": "(0 errors in",
+      "min_matches": 3
+    }
+  ]
+}

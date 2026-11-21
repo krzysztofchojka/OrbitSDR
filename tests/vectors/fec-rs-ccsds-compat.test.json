@@ -1,0 +1,12 @@
+{
+  "name": "RS (255,223) dual basis: the new encoder, the old CCSDS decoder",
+  "chain": "chains/fec-rs-ccsds-compat.json",
+  "seconds": 6,
+  "expect": [
+    {
+      "block": 7,
+      "contains": "CCSDS frame",
+      "min_matches": 30
+    }
+  ]
+}

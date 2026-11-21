@@ -1,0 +1,27 @@
+{
+  "name": "AX.25 1200 from a recording (--source file:)",
+  "prepare": [
+    {
+      "chain": "chains/afsk-tx-record.json",
+      "seconds": 6,
+      "set": [
+        "2.m=BALLOON1,52.2297,21.0122,Test %n",
+        "23.path={tmp}/afsk.wav"
+      ]
+    }
+  ],
+  "chain": "chains/afsk-rx.json",
+  "source": "file:{tmp}/afsk.wav",
+  "expect": [
+    {
+      "block": 8,
+      "contains": "BALLOON1,52.2297",
+      "min_matches": 4
+    },
+    {
+      "block": 10,
+      "contains": "BALLOON1",
+      "min_matches": 4
+    }
+  ]
+}

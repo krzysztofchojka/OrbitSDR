@@ -1,0 +1,12 @@
+{
+  "name": "BCH (63,45) t=3 shortened to n=50",
+  "chain": "chains/fec-bch-63-45-short.json",
+  "seconds": 8,
+  "expect": [
+    {
+      "block": 7,
+      "contains": "(0 errors in",
+      "min_matches": 3
+    }
+  ]
+}

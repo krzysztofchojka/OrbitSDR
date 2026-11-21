@@ -1,0 +1,12 @@
+{
+  "name": "BCH (31,21) t=2 (POCSAG) corrects bit errors",
+  "chain": "chains/fec-bch-31-21.json",
+  "seconds": 8,
+  "expect": [
+    {
+      "block": 7,
+      "contains": "(0 errors in",
+      "min_matches": 3
+    }
+  ]
+}

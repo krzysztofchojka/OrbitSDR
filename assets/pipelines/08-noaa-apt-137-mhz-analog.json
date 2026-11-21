@@ -10,7 +10,8 @@
     {"id": 5, "type": "linesync", "x": 940, "y": 30, "params": {"width": 2080, "lps": 2, "min": 0.5, "lev": 0}},
     {"id": 6, "type": "image", "x": 940, "y": 330},
     {"id": 7, "type": "spectrum", "x": 250, "y": 250},
-    {"id": 8, "type": "scope", "x": 250, "y": 450, "params": {"ms": 500, "mode": 0}}
+    {"id": 8, "type": "scope", "x": 250, "y": 450, "params": {"ms": 500, "mode": 0}},
+    {"id": 9, "type": "tune", "x": 40, "y": 710, "params": {"f": 137.1, "w": 40000, "when": 1, "dop": 1}}
   ],
   "links": [
     {"from": 1, "out": 0, "to": 2, "in": 0},

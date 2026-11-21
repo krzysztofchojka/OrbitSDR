@@ -1,0 +1,15 @@
+{
+  "name": "Subchain: a saved chain file used as one block",
+  "chain": "chains/sub-outer.json",
+  "seconds": 6,
+  "set": [
+    "3.file={dir}/chains/sub-inner.json"
+  ],
+  "expect": [
+    {
+      "block": 8,
+      "contains": "(0 errors in",
+      "min_matches": 3
+    }
+  ]
+}

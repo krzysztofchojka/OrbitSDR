@@ -1,0 +1,12 @@
+{
+  "name": "LoRa modem loopback (lab preset)",
+  "chain": "../../assets/pipelines/27-lab-lora-modem-loopback-no-radio.json",
+  "seconds": 12,
+  "expect": [
+    {
+      "block": 8,
+      "contains": "LoRa test",
+      "min_matches": 4
+    }
+  ]
+}

@@ -1,0 +1,145 @@
+{
+ "name": "eq",
+ "nodes": [
+  {
+   "id": 1,
+   "type": "input",
+   "x": 0,
+   "y": 0,
+   "params": {}
+  },
+  {
+   "id": 2,
+   "type": "bitsrc",
+   "x": 0,
+   "y": 60,
+   "params": {
+    "rate": 4800,
+    "k": 0
+   }
+  },
+  {
+   "id": 3,
+   "type": "psk",
+   "x": 230,
+   "y": 60,
+   "params": {
+    "m": 0
+   }
+  },
+  {
+   "id": 4,
+   "type": "fir",
+   "x": 460,
+   "y": 60,
+   "params": {
+    "h": "1, 0.5, -0.3"
+   }
+  },
+  {
+   "id": 5,
+   "type": "equalizer",
+   "x": 690,
+   "y": 60,
+   "params": {
+    "algo": 1,
+    "taps": 11,
+    "mu": 0.005
+   }
+  },
+  {
+   "id": 6,
+   "type": "c2r",
+   "x": 920,
+   "y": 60,
+   "params": {}
+  },
+  {
+   "id": 7,
+   "type": "decide",
+   "x": 0,
+   "y": 220,
+   "params": {}
+  },
+  {
+   "id": 8,
+   "type": "map",
+   "x": 230,
+   "y": 220,
+   "params": {}
+  },
+  {
+   "id": 9,
+   "type": "ber",
+   "x": 460,
+   "y": 220,
+   "params": {
+    "every": 1,
+    "skip": 10000
+   }
+  },
+  {
+   "id": 10,
+   "type": "text",
+   "x": 690,
+   "y": 220,
+   "params": {}
+  }
+ ],
+ "links": [
+  {
+   "from": 2,
+   "out": 0,
+   "to": 3,
+   "in": 0
+  },
+  {
+   "from": 3,
+   "out": 0,
+   "to": 4,
+   "in": 0
+  },
+  {
+   "from": 4,
+   "out": 0,
+   "to": 5,
+   "in": 0
+  },
+  {
+   "from": 5,
+   "out": 0,
+   "to": 6,
+   "in": 0
+  },
+  {
+   "from": 6,
+   "out": 0,
+   "to": 7,
+   "in": 0
+  },
+  {
+   "from": 7,
+   "out": 0,
+   "to": 8,
+   "in": 0
+  },
+  {
+   "from": 2,
+   "out": 0,
+   "to": 9,
+   "in": 0
+  },
+  {
+   "from": 8,
+   "out": 0,
+   "to": 9,
+   "in": 1
+  },
+  {
+   "from": 9,
+   "out": 0,
+   "to": 10,
+   "in": 0
+  }
+ ]
+}

@@ -1,0 +1,12 @@
+{
+  "name": "Channel (xlating FIR) + Resample (I/Q) before the GFSK demodulator",
+  "chain": "chains/dsp-xlate-resample.json",
+  "seconds": 8,
+  "expect": [
+    {
+      "block": 10,
+      "contains": "(0 errors in",
+      "min_matches": 3
+    }
+  ]
+}

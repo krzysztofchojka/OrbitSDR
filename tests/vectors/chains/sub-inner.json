@@ -1,0 +1,73 @@
+{
+ "name": "Test: interleave and encode (subchain)",
+ "nodes": [
+  {
+   "id": 1,
+   "type": "input",
+   "x": 0,
+   "y": 0,
+   "params": {}
+  },
+  {
+   "id": 2,
+   "type": "subin",
+   "x": 0,
+   "y": 120,
+   "params": {
+    "n": 1,
+    "kind": 2
+   }
+  },
+  {
+   "id": 3,
+   "type": "interleave",
+   "x": 250,
+   "y": 120,
+   "params": {
+    "mode": 1,
+    "rows": 5,
+    "cols": 9
+   }
+  },
+  {
+   "id": 4,
+   "type": "golay",
+   "x": 500,
+   "y": 120,
+   "params": {
+    "mode": 1,
+    "len": 0
+   }
+  },
+  {
+   "id": 5,
+   "type": "subout",
+   "x": 750,
+   "y": 120,
+   "params": {
+    "n": 1,
+    "kind": 2
+   }
+  }
+ ],
+ "links": [
+  {
+   "from": 2,
+   "out": 0,
+   "to": 3,
+   "in": 0
+  },
+  {
+   "from": 3,
+   "out": 0,
+   "to": 4,
+   "in": 0
+  },
+  {
+   "from": 4,
+   "out": 0,
+   "to": 5,
+   "in": 0
+  }
+ ]
+}

@@ -53,6 +53,10 @@ jobs:
           chmod +x scripts/build_mingw.sh
           ./scripts/build_mingw.sh
 
+      - name: Pipeline test vectors
+        shell: msys2 {0}
+        run: ./orbitsdr.exe --test tests/vectors
+
       - name: Determine version
         shell: pwsh
         run: |
@@ -303,6 +307,9 @@ jobs:
           export LIBS="-L$SFML_PATH/lib -lsfml-graphics -lsfml-window -lsfml-system -ldl -lpthread -lm -lrtlsdr"
           ./build.sh --enable-sdrplay
           file orbitsdr
+
+      - name: Pipeline test vectors
+        run: LD_LIBRARY_PATH="$GITHUB_WORKSPACE/sfml/lib:$LD_LIBRARY_PATH" ./orbitsdr --test tests/vectors
 
       - name: Determine version
         run: |

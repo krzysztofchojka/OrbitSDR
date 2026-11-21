@@ -1,0 +1,12 @@
+{
+  "name": "Interleaver + deinterleaver give the bits back",
+  "chain": "chains/fec-interleaver.json",
+  "seconds": 6,
+  "expect": [
+    {
+      "block": 6,
+      "contains": "(0 errors in",
+      "min_matches": 3
+    }
+  ]
+}

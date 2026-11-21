@@ -1,0 +1,12 @@
+{
+  "name": "GFSK demodulator (9600 Bd, h=0.5) through noise",
+  "chain": "chains/dsp-gfsk.json",
+  "seconds": 8,
+  "expect": [
+    {
+      "block": 10,
+      "contains": "(0 errors in",
+      "min_matches": 3
+    }
+  ]
+}

@@ -13,7 +13,9 @@ Section 11 describes the file format, so a chain can be written by hand or gener
 program, and the **Script (Lua)** block, where the logic of a protocol (sync by a code's
 syndrome, fields over several frames, checksums, state machines) is written into the chain
 itself. Section 12 lists every block with its ports and parameters; it is generated from
-the code.
+the code (`orbitsdr --doc-blocks`). Section 13 is about decoders that stay on: the map, logs,
+files and the network (GNU Radio, MQTT, KISS), the headless mode for a Raspberry Pi, test
+vectors, native plugins and subchains.
 
 ---
 
@@ -32,7 +34,7 @@ Pipeline tabs sit after the receiver tabs:
 - Open as many as you like. **Each pipeline runs on its own thread**, so several chains use
   several CPU cores.
 - **Drag a tab sideways** to put it elsewhere: among the other pipelines or between the receiver tabs.
-- `x` closes a tab. The chain stays saved.
+- `x` closes a tab. Its unsaved changes go to the Sandbox (section 10).
 - A tab whose thread needs more than half of real time shows a yellow bar under its name.
   The bar turns red near 100 % (the pipeline cannot keep up).
 - The toolbar shows the same load as `load NN %`.
@@ -365,10 +367,26 @@ For AES / SHA / HMAC inside your own logic, the Script block has `aes_ctr`, `aes
 
 ## 10. Saving and sharing
 
-- Every change is saved a moment later to `pipelines.json` in the settings folder.
+- **Save** (`Ctrl+S`) keeps the chain in `pipelines.json` in the settings folder. Nothing is
+  added there by itself: a new chain, a preset you opened or an experiment stays unsaved until
+  you save it. A chain never saved asks for its name first. **Save as** (`Ctrl+Shift+S`) keeps
+  it under a new name.
+- **The Sandbox:** unsaved work is not lost. Every change goes, a moment later, into one
+  working copy (`pipeline_sandbox.json`): the last thing you worked on, whichever tab it was
+  in. It is at the top of the chain list (`Sandbox: ...`); open it, then Save it if it is worth
+  keeping. There is only one, so the next experiment replaces it. A tab with unsaved changes
+  shows `*` after its name; a closed tab's unsaved changes become the Sandbox; the tab holding
+  the Sandbox comes back with it after a restart.
 - **Chain list** (the name at the top left): switch chains. A chain can be open in only one
-  tab at a time.
-- **New / Duplicate / Rename / Delete:** manage chains.
+  tab at a time. A long list scrolls with the wheel. The `x` next to a saved chain deletes it
+  (click it, then `delete?`).
+- **New / Rename / Delete:** manage chains. Delete removes the saved copy; what is on the
+  canvas stays open, unsaved.
+- **Typing** (numbers, keys, names, the search box): arrows, `Home` / `End`, `Shift` to select,
+  `Ctrl+arrows` by word, `Ctrl+A / C / X / V / Z`, a double click selects a word, the mouse
+  places the caret. A number field starts with everything selected, so typing replaces it.
+  Lists of several lines (a key bank) take a new line with `Shift+Enter`. A long value on a
+  block shows its start and end with `..` between.
 - **Presets:** ready-made chains (FSK, FSK packets, POCSAG, FM/AM/WFM stereo, WFM stereo + RDS, AX.25, WEFAX,
   LRPT Meteor, LoRa, encryption labs, and labs that need no radio). A preset keeps the tab's receiver.
   - Each preset is a JSON file. The ones that come with OrbitSDR are in `assets/pipelines/` in
@@ -506,8 +524,12 @@ block calls the functions it defines, for every element of every input:
 | `on_bit(b, port)` | each symbol / bit of a symbol stream | integer (0xFF marks a frame start, as everywhere) |
 | `on_frame(s, port)` | each frame (packet) | a Lua string of bytes: `s:byte(i)`, `#s`, `s:sub(a, b)` |
 | `on_tick(dt)` | once per pass (about 20 per second), also without input | seconds |
+| `on_reals(x, port)` | once per pass with all the real samples | an array `x[1..n]` |
+| `on_iqs(i, q, port)` | once per pass with all the I/Q samples | arrays `i[1..n]`, `q[1..n]` |
+| `on_bits(b, port)` | once per pass with all the symbols | an array `b[1..n]` |
 
-A function that is not defined is not called. Inputs are handled one after the other (all
+A function that is not defined is not called. When both are defined for a kind (`on_real` and
+`on_reals`), the array one is used. Inputs are handled one after the other (all
 of input 1's elements of this pass, then input 2's ...).
 
 What the script can call:
@@ -527,11 +549,34 @@ What the script can call:
 | `aes_ecb_encrypt(key, data)` / `aes_ecb_decrypt(key, data)` | AES ECB over whole 16-byte blocks (data zero-padded) |
 | `sha256(data)` | 32-byte digest (a byte string; wrap in `hex()` to show) |
 | `hmac_sha256(key, data)` | 32-byte HMAC-SHA256 |
+| `out_reals(t)`, `out_bits(t)`, `out_iqs(i, q)` | append a whole array to the `real` / `bits` / `iq` output |
+| `position(id, lat, lon [, label [, info]])` | a point on the satellite map (as the *Position to map* block) |
+| `dsp.fir(taps, x [, state])` | FIR filter of an array, in C; `state` (a table you keep) carries the history between passes |
+| `dsp.mix(i, q, hz, rate [, state])` | shifts I/Q arrays by `hz`; returns `i2, q2` |
+| `dsp.fm(i, q [, state])` | instantaneous frequency (radians per sample) of I/Q arrays |
+| `dsp.decimate(x, n [, state])` | the mean of every `n` samples |
+| `dsp.mag(i, q)`, `dsp.scale(x, k [, c])` | `|i + jq|`; `k x + c` |
+| `dsp.stats(x)` | `sum, sum of squares, min, max` |
 | `P[1]` .. `P[4]` | the block's numeric parameters `p1` .. `p4` (tunable without editing the code) |
 | `ARG` | the block's text parameter `arg` |
 
 The outputs `real`, `bits` and `iq` have the rate in the block's `rate` parameter (0 = the
 first input's rate); `frames` has the input's rate.
+
+**Speed.** Lua is an interpreter: about 70 - 100 ns per sample for a line or two of work, so
+a script that touches every sample of a 1 MS/s stream takes most of a CPU core. Measured on
+this project's test machine (10 s of a 1 MS/s real signal):
+
+| Script | Time |
+|---|---|
+| `on_real` doing `x*x` and `out_real` per sample | 1.07 s |
+| `on_reals` doing the same in a Lua loop | 0.97 s |
+| a 31-tap FIR written in Lua, per sample (5 s of signal) | 9.15 s (slower than real time) |
+| the same FIR with `dsp.fir` in `on_reals` (5 s of signal) | 0.38 s |
+
+So: the array callbacks alone save little; the `dsp.*` functions, which loop in C, are what
+make a Lua block fast. Decimate first where you can. For a demodulator or anything heavier,
+write a native plugin (section 13).
 
 Lua 5.4 basics an assistant needs: integers are 64-bit with `& | ~ << >>` (`a ~ b` is XOR, `~a`
 is the bitwise NOT), `//` is integer division, tables start at index 1,
@@ -704,6 +749,78 @@ parameters (key, default, range).
 | `m` | Text (%n = counter) | "Hello from OrbitSDR %n" | text |
 | `every` | Every | 1.00 s | 0.01 .. 3600 s |
 
+
+#### File source (I/Q / audio)  (`filesrc`)
+
+- in: none
+- out: I/Q (I/Q), real (real)
+- keywords: file recording playback wav sigmf iq cf32 cs16 cs8 cu8 rtl_sdr hackrf replay test vector nagranie plik odtwarzanie
+
+| key | parameter | default | range / choices |
+|---|---|---|---|
+| `path` | File | "" | text |
+| `fmt` | Format | 0 | 0 = auto (WAV, SigMF, by extension), 1 = I/Q float32 (cf32, GNU Radio complex), 2 = I/Q int16 (cs16), 3 = I/Q int8 (cs8, HackRF), 4 = I/Q uint8 (cu8, rtl_sdr / rtl_tcp), 5 = real float32 (f32), 6 = real int16 (s16, audio) |
+| `rate` | Sample rate (raw files) | 48000 S/s | 100 .. 1e+08 S/s |
+| `freq` | Frequency (0: from the file) | 0 Hz | 0 .. 1e+11 Hz |
+| `speed` | Speed | 0 | 0 = real time, 1 = 2 x, 2 = 5 x, 3 = 10 x, 4 = as fast as possible |
+| `loop` | At the end | 0 | 0 = start again, 1 = stop |
+
+#### UDP receive  (`udpsrc`)
+
+- in: none
+- out: I/Q (I/Q), real (real), frames (frames)
+- keywords: udp network receive socket gnu radio gqrx stream iq audio siec odbior
+
+| key | parameter | default | range / choices |
+|---|---|---|---|
+| `port` | Port | 5005 | 1 .. 65535 |
+| `who` | Accept | 0 | 0 = this computer only, 1 = the whole network |
+| `fmt` | Format | 0 | 0 = I/Q float32 (cf32, GNU Radio complex), 1 = I/Q int16 (cs16), 2 = I/Q int8 (cs8, HackRF), 3 = I/Q uint8 (cu8, rtl_sdr / rtl_tcp), 4 = real float32 (f32), 5 = real int16 (s16, audio), 6 = bytes (frames) |
+| `rate` | Sample rate (of the stream) | 48000 S/s | 100 .. 1e+08 S/s |
+| `freq` | Frequency (tag, 0: none) | 0 Hz | 0 .. 1e+11 Hz |
+
+#### TCP client (receive)  (`tcpsrc`)
+
+- in: none
+- out: I/Q (I/Q), real (real), frames (frames)
+- keywords: tcp client network receive socket gnu radio rtl_tcp stream iq siec odbior klient
+
+| key | parameter | default | range / choices |
+|---|---|---|---|
+| `host` | Host | "127.0.0.1" | text |
+| `port` | Port | 5006 | 1 .. 65535 |
+| `fmt` | Format | 0 | 0 = I/Q float32 (cf32, GNU Radio complex), 1 = I/Q int16 (cs16), 2 = I/Q int8 (cs8, HackRF), 3 = I/Q uint8 (cu8, rtl_sdr / rtl_tcp), 4 = real float32 (f32), 5 = real int16 (s16, audio), 6 = bytes (frames) |
+| `rate` | Sample rate (of the stream) | 48000 S/s | 100 .. 1e+08 S/s |
+| `freq` | Frequency (tag, 0: none) | 0 Hz | 0 .. 1e+11 Hz |
+| `skip` | Skip at the start | 0 | 0 = nothing, 1 = rtl_tcp header (12 bytes) |
+
+#### ZeroMQ SUB (receive)  (`zmqsub`)
+
+- in: none
+- out: I/Q (I/Q), real (real), frames (frames)
+- keywords: zeromq zmq sub subscribe gnu radio network receive siec odbior
+
+| key | parameter | default | range / choices |
+|---|---|---|---|
+| `host` | Host | "127.0.0.1" | text |
+| `port` | Port | 5557 | 1 .. 65535 |
+| `fmt` | Format | 0 | 0 = I/Q float32 (cf32, GNU Radio complex), 1 = I/Q int16 (cs16), 2 = I/Q int8 (cs8, HackRF), 3 = I/Q uint8 (cu8, rtl_sdr / rtl_tcp), 4 = real float32 (f32), 5 = real int16 (s16, audio), 6 = bytes (frames) |
+| `rate` | Sample rate (of the stream) | 48000 S/s | 100 .. 1e+08 S/s |
+| `freq` | Frequency (tag, 0: none) | 0 Hz | 0 .. 1e+11 Hz |
+
+#### Tune (the decoder's frequency, Doppler)  (`tune`)
+
+- in: none
+- out: none
+- keywords: tune frequency channel width decoder doppler satellite tracking default frequency strojenie czestotliwosc dekoder satelita
+
+| key | parameter | default | range / choices |
+|---|---|---|---|
+| `rx` | Receiver | 0 | list from the system (saved by name too, as `rx__name`) |
+| `f` | Frequency | 137.1000 MHz | 0.01 .. 30000 MHz |
+| `w` | Channel width | 40000 Hz | 500 .. 1e+07 Hz |
+| `when` | Tune | 0 | 0 = when the chain starts (and when changed), 1 = only with Tune now |
+| `dop` | Doppler | 0 | 0 = no, 1 = satellite tracking (MAP) moves the channel |
 
 ### Math
 
@@ -1036,6 +1153,16 @@ parameters (key, default, range).
 | `rate` | Output rate | 192000 S/s | 1000 .. 4e+06 S/s |
 
 
+#### Resample (I/Q, any rate)  (`resampleiq`)
+
+- in: in (I/Q)
+- out: out (I/Q)
+- keywords: resample iq complex any rate polyphase rational fractional zmiana czestotliwosci probkowania
+
+| key | parameter | default | range / choices |
+|---|---|---|---|
+| `rate` | Output rate | 48000 S/s | 100 .. 1e+08 S/s |
+
 ### Channel
 
 #### Frequency shift  (`shift`)
@@ -1071,6 +1198,18 @@ parameters (key, default, range).
 | `hang` | Hold after | 20 ms | 1 .. 1000 ms |
 | `pre` | Before trigger | 2 ms | 0 .. 200 ms |
 
+
+#### Channel (shift + filter + decimate)  (`xlate`)
+
+- in: in (I/Q)
+- out: out (I/Q)
+- keywords: channel xlating fir frequency translating decimate channelizer filter tune kanal filtr decymacja
+
+| key | parameter | default | range / choices |
+|---|---|---|---|
+| `off` | Channel at (offset) | 0 Hz | -5e+07 .. 5e+07 Hz |
+| `cut` | Half width (+-) | 6250 Hz | 10 .. 1e+07 Hz |
+| `dec` | Decimation | 8 | 1 .. 4096 |
 
 ### Demodulate
 
@@ -1151,6 +1290,19 @@ parameters (key, default, range).
 | `ldro` | Low data rate optim. | 0 | 0 = auto (detected), 1 = on, 2 = off |
 | `bad` | Bad CRC | 0 | 0 = drop, 1 = pass on |
 
+
+#### GFSK / GMSK demodulator  (`gfsk`)
+
+- in: in (I/Q)
+- out: bits (symbols), soft (real)
+- keywords: gfsk gmsk fsk demodulator bluetooth ble ais cc1101 nrf24 si4463 clock recovery demodulator
+
+| key | parameter | default | range / choices |
+|---|---|---|---|
+| `baud` | Symbol rate | 9600 Bd | 10 .. 1e+07 Bd |
+| `gain` | Clock loop gain | 0.030 | 0.001 .. 0.3 |
+| `dc` | Frequency offset | 0 | 0 = follow (remove the mean), 1 = none |
+| `inv` | Bits | 0 | 0 = high frequency = 1, 1 = high frequency = 0 |
 
 ### Sync
 
@@ -1258,6 +1410,32 @@ parameters (key, default, range).
 | `w` | Bits per symbol | 0 | 0 = 2 (I and Q, QPSK), 1 = 1 (I only, BPSK) |
 
 
+#### FLL band-edge (coarse carrier)  (`fll`)
+
+- in: in (I/Q)
+- out: out (I/Q), freq (Hz) (real)
+- keywords: fll band edge frequency lock loop carrier coarse offset pull in petla czestotliwosci
+
+| key | parameter | default | range / choices |
+|---|---|---|---|
+| `baud` | Symbol rate | 2400 Bd | 1 .. 1e+07 Bd |
+| `roll` | Roll-off | 0.35 | 0.05 .. 1 |
+| `size` | Filter size | 45 taps | 9 .. 401 taps |
+| `bw` | Loop bandwidth | 0.0050 | 0.0001 .. 0.1 |
+| `max` | Pull-in up to | 0.20 x rate | 0.01 .. 1 x rate |
+
+#### Equalizer (CMA / LMS)  (`equalizer`)
+
+- in: symbols (I/Q)
+- out: symbols (I/Q)
+- keywords: equalizer cma lms adaptive multipath isi blind decision directed korektor
+
+| key | parameter | default | range / choices |
+|---|---|---|---|
+| `algo` | Algorithm | 0 | 0 = CMA (blind, PSK), 1 = LMS decision directed: BPSK, 2 = LMS decision directed: QPSK |
+| `taps` | Taps | 11 | 1 .. 101 |
+| `mu` | Step size | 0.00200 | 1e-05 .. 0.1 |
+
 ### Modulate
 
 #### Bits to levels (NRZ, 4-level ...)  (`levels`)
@@ -1345,6 +1523,19 @@ parameters (key, default, range).
 | `os` | Samples per chip | 4 x | 1 .. 32 x |
 | `a` | Amplitude | 1.00 | 0 .. 1000  |
 
+
+#### Convolutional encoder (any K, rate, puncturing)  (`convenc2`)
+
+- in: bits (symbols)
+- out: coded (symbols)
+- keywords: convolutional encoder fec k5 k7 k9 rate 1/2 1/3 punctured 2/3 3/4 koder splotowy
+
+| key | parameter | default | range / choices |
+|---|---|---|---|
+| `k` | Constraint length K | 7 | 3 .. 9 |
+| `polys` | Polynomials | "0x4F, 0x6D" | text |
+| `order` | Polynomial bit order | 0 | 0 = newest bit = LSB (OrbitSDR, CCSDS 0x4F 0x6D), 1 = newest bit = MSB (GNU Radio, octal 171 133) |
+| `punct` | Puncturing (1 sent, 0 not; empty: none) | "" | text |
 
 ### Bits
 
@@ -1502,6 +1693,79 @@ parameters (key, default, range).
 | `min` | Shortest frame | 17 bytes | 3 .. 400 bytes |
 
 
+#### Viterbi decoder (any K, rate, puncturing)  (`viterbi2`)
+
+- in: soft (real)
+- out: bits (symbols)
+- keywords: viterbi decoder convolutional fec any constraint length rate puncturing depuncture k5 k9 dekoder korekcja bledow
+
+| key | parameter | default | range / choices |
+|---|---|---|---|
+| `k` | Constraint length K | 7 | 3 .. 9 |
+| `polys` | Polynomials | "0x4F, 0x6D" | text |
+| `order` | Polynomial bit order | 0 | 0 = newest bit = LSB (OrbitSDR, CCSDS 0x4F 0x6D), 1 = newest bit = MSB (GNU Radio, octal 171 133) |
+| `punct` | Puncturing (1 sent, 0 not; empty: none) | "" | text |
+
+#### BCH code (binary)  (`bch`)
+
+- in: bits (symbols)
+- out: bits (symbols)
+- keywords: bch code pocsag 31 21 binary fec encode decode correct korekcja bledow
+
+| key | parameter | default | range / choices |
+|---|---|---|---|
+| `mode` | Mode | 0 | 0 = decode (correct), 1 = encode |
+| `m` | m (n = 2^m - 1) | 5 | 3 .. 10 |
+| `t` | t (errors corrected) | 2 | 1 .. 60 |
+| `n` | n (shortened; 0: full) | 0 | 0 .. 1023 |
+| `out` | Output | 0 | 0 = data bits, 1 = whole codeword |
+
+#### Golay (23,12) / (24,12)  (`golay`)
+
+- in: bits (symbols)
+- out: bits (symbols)
+- keywords: golay 23 12 24 12 fec p25 dmr voice header correct korekcja bledow
+
+| key | parameter | default | range / choices |
+|---|---|---|---|
+| `mode` | Mode | 0 | 0 = decode (correct), 1 = encode |
+| `len` | Code | 0 | 0 = (24,12) extended, 1 = (23,12) |
+
+#### Interleaver / deinterleaver  (`interleave`)
+
+- in: bits (symbols), frames (frames)
+- out: bits (symbols), frames (frames)
+- keywords: interleaver deinterleaver block rows columns burst errors przeplot
+
+| key | parameter | default | range / choices |
+|---|---|---|---|
+| `mode` | Mode | 0 | 0 = deinterleave, 1 = interleave |
+| `rows` | Rows | 8 | 1 .. 4096 |
+| `cols` | Columns | 8 | 1 .. 4096 |
+
+#### Bit errors (on purpose)  (`biterr`)
+
+- in: bits (symbols), frames (frames)
+- out: bits (symbols), frames (frames)
+- keywords: bit errors inject noise channel test ber flip lab bledy bitowe
+
+| key | parameter | default | range / choices |
+|---|---|---|---|
+| `p` | Error probability | 0.0100 | 0 .. 0.5 |
+| `seed` | Random seed | 12345 | 0 .. 1e+09 |
+
+#### Bit error rate (compare)  (`ber`)
+
+- in: sent (symbols), received (symbols)
+- out: report (frames)
+- keywords: bit error rate ber meter compare test measure lab stopa bledow
+
+| key | parameter | default | range / choices |
+|---|---|---|---|
+| `maxd` | Delay up to | 2000 bits | 0 .. 100000 bits |
+| `every` | Report every | 1.0 s | 0.1 .. 3600 s |
+| `skip` | Ignore the first | 0 bits | 0 .. 1e+07 bits |
+
 ### Frames
 
 #### CRC check / append  (`crc`)
@@ -1602,6 +1866,25 @@ parameters (key, default, range).
 | `f` | Fields (name type @byte [*k] [+c] [unit]; ...) | "id u8 @0; temp i16le @1 *0.01 C; volt u16le @3 *0.001 V; flags bits @5.0:4" | text |
 | `min` | Shortest frame | 1 bytes | 0 .. 65536 bytes |
 
+
+#### Reed-Solomon (any n, k; encode / decode)  (`rs2`)
+
+- in: frames (frames)
+- out: frames (frames)
+- keywords: reed solomon rs encode decode fec shortened any n k gf polynomial ccsds dvb korekcja bledow
+
+| key | parameter | default | range / choices |
+|---|---|---|---|
+| `mode` | Mode | 0 | 0 = decode (correct), 1 = encode (add parity) |
+| `n` | n (codeword bytes) | 255 | 3 .. 255 |
+| `k` | k (data bytes) | 223 | 1 .. 253 |
+| `gf` | Field polynomial | "0x187" | text |
+| `fcr` | First root | 112 | 0 .. 254 |
+| `prim` | Root step | 11 | 1 .. 254 |
+| `dual` | Basis | 1 | 0 = conventional, 1 = dual (CCSDS) |
+| `depth` | Interleave | 1 | 1 .. 16 |
+| `bad` | Uncorrectable | 0 | 0 = drop, 1 = pass on |
+| `out` | Output | 0 | 0 = data only, 1 = whole codeword |
 
 ### Image
 
@@ -1851,7 +2134,112 @@ parameters (key, default, range).
 | `trig` | Trigger above floor | 8 dB | 2 .. 50 dB |
 
 
-### Sinks
+### Network
+
+#### Message log  (`msglog`)
+
+- in: frames (frames)
+- out: none
+- keywords: message log decoder log file history export messages dziennik log komunikaty historia
+
+| key | parameter | default | range / choices |
+|---|---|---|---|
+| `f` | Show | 0 | 0 = auto (AX.25 / text / hex), 1 = text, 2 = hex, 3 = hex + text |
+| `file` | Log file | 0 | 0 = yes (pipeline_logs/<chain>.log), 1 = no |
+
+#### Position to map  (`mapsink`)
+
+- in: frames (frames)
+- out: none
+- keywords: map position gps nmea aprs lat lon tracker location mapa pozycja polozenie
+
+| key | parameter | default | range / choices |
+|---|---|---|---|
+| `mode` | Frames carry | 0 | 0 = anything (try them all), 1 = APRS in AX.25 frames, 2 = APRS text (SRC>DST:...), 3 = NMEA ($GPGGA / $GPRMC), 4 = JSON {"lat", "lon", "id"}, 5 = text: id,lat,lon[,label[,info]], 6 = bytes: lat / lon at offsets |
+| `name` | Name (when the frame has none) | "" | text |
+| `latoff` | Latitude at byte | 0 | 0 .. 4096 |
+| `lonoff` | Longitude at byte | 4 | 0 .. 4096 |
+| `bint` | Number | 0 | 0 = int32 x scale, 1 = float32 |
+| `scale` | Scale | 0.000000100 | 1e-09 .. 1 |
+| `endian` | Byte order | 0 | 0 = little endian, 1 = big endian |
+
+#### JSON lines (stdout / file)  (`jsonout`)
+
+- in: frames (frames)
+- out: none
+- keywords: json jsonl stdout file output headless pipe jq export wyjscie
+
+| key | parameter | default | range / choices |
+|---|---|---|---|
+| `to` | Write to | 0 | 0 = stdout, 1 = file, 2 = stdout and file |
+| `path` | File (empty: recordings folder) | "" | text |
+
+#### UDP send  (`udpsink`)
+
+- in: in (anything)
+- out: none
+- keywords: udp network send socket gnu radio stream output siec wysylanie
+
+| key | parameter | default | range / choices |
+|---|---|---|---|
+| `host` | Host | "127.0.0.1" | text |
+| `port` | Port | 5005 | 1 .. 65535 |
+| `raw` | Samples as | 0 | 0 = I/Q float32 (cf32, GNU Radio complex), 1 = I/Q int16 (cs16), 2 = I/Q int8 (cs8, HackRF), 3 = I/Q uint8 (cu8, rtl_sdr / rtl_tcp), 4 = real float32 (f32), 5 = real int16 (s16, audio) |
+| `fr` | Frames as | 0 | 0 = JSON line (time, frequency, hex, text), 1 = raw bytes, 2 = text line, 3 = hex line |
+
+#### TCP server (send)  (`tcpsink`)
+
+- in: in (anything)
+- out: none
+- keywords: tcp server network send socket gnu radio stream output siec serwer wysylanie
+
+| key | parameter | default | range / choices |
+|---|---|---|---|
+| `port` | Port | 5006 | 1 .. 65535 |
+| `who` | Accept | 0 | 0 = this computer only, 1 = the whole network |
+| `raw` | Samples as | 0 | 0 = I/Q float32 (cf32, GNU Radio complex), 1 = I/Q int16 (cs16), 2 = I/Q int8 (cs8, HackRF), 3 = I/Q uint8 (cu8, rtl_sdr / rtl_tcp), 4 = real float32 (f32), 5 = real int16 (s16, audio) |
+| `fr` | Frames as | 0 | 0 = JSON line (time, frequency, hex, text), 1 = raw bytes, 2 = text line, 3 = hex line |
+
+#### ZeroMQ PUB (send)  (`zmqpub`)
+
+- in: in (anything)
+- out: none
+- keywords: zeromq zmq pub publish gnu radio network send siec publikowanie
+
+| key | parameter | default | range / choices |
+|---|---|---|---|
+| `port` | Port | 5557 | 1 .. 65535 |
+| `who` | Accept | 0 | 0 = this computer only, 1 = the whole network |
+| `raw` | Samples as | 0 | 0 = I/Q float32 (cf32, GNU Radio complex), 1 = I/Q int16 (cs16), 2 = I/Q int8 (cs8, HackRF), 3 = I/Q uint8 (cu8, rtl_sdr / rtl_tcp), 4 = real float32 (f32), 5 = real int16 (s16, audio) |
+| `fr` | Frames as | 0 | 0 = JSON line (time, frequency, hex, text), 1 = raw bytes, 2 = text line, 3 = hex line |
+
+#### KISS TCP server (AX.25)  (`kiss`)
+
+- in: in (frames)
+- out: none
+- keywords: kiss tnc ax25 aprs direwolf aprsis32 xastir yaac packet tcp server
+
+| key | parameter | default | range / choices |
+|---|---|---|---|
+| `port` | Port | 8001 | 1 .. 65535 |
+| `who` | Accept | 0 | 0 = this computer only, 1 = the whole network |
+
+#### MQTT publish  (`mqtt`)
+
+- in: frames (frames)
+- out: none
+- keywords: mqtt home assistant node red mosquitto iot broker publish sensor czujnik
+
+| key | parameter | default | range / choices |
+|---|---|---|---|
+| `host` | Broker | "127.0.0.1" | text |
+| `port` | Port | 1883 | 1 .. 65535 |
+| `topic` | Topic | "orbitsdr/pipeline" | text |
+| `fr` | Payload | 0 | 0 = JSON line (time, frequency, hex, text), 1 = raw bytes, 2 = text line, 3 = hex line |
+| `retain` | Retain | 0 | 0 = no, 1 = yes (the last value stays) |
+| `user` | User (optional) | "" | text |
+| `pass` | Password (optional) | "" | text |
+| `cid` | Client id | "orbitsdr" | text |
 
 ### Crypto
 
@@ -1897,6 +2285,8 @@ CTR en- and decrypts with the same settings; ECB only encrypts whole 16-byte blo
 
 Works on the ciphertext frames in the same pipeline, as a lesson in why short keys are weak.
 
+### Sinks
+
 #### Audio out (speaker / sound card)  (`audio`)
 
 - in: left / mono (real), right (real)
@@ -1915,6 +2305,11 @@ Works on the ciphertext frames in the same pipeline, as a lesson in why short ke
 - in: in (I/Q or real)
 - out: none
 - keywords: wav file record save output iq recording zapis nagrywanie plik
+
+| key | parameter | default | range / choices |
+|---|---|---|---|
+| `start` | Start | 0 | 0 = with the Record button, 1 = at once (headless runs, test vectors) |
+| `path` | File (empty: recordings folder) | "" | text |
 
 #### Byte file (record)  (`bytesink`)
 
@@ -1938,3 +2333,226 @@ Works on the ciphertext frames in the same pipeline, as a lesson in why short ke
 | `p1` .. `p4` | P[1] .. P[4] | 0 | -1e9 .. 1e9 (the script reads `P[1]` ..) |
 | `arg` | ARG (text) | "" | text (the script reads `ARG`) |
 
+#### Plugin (native .dll / .so)  (`plugin`)
+
+- in: in (anything)
+- out: none
+- keywords: plugin native dll so shared library c abi oot out of tree module fast custom block wtyczka natywna biblioteka
+- The library and its C ABI: section 13, *Native plugins*. P1 .. P8 take the plugin's own names once it is loaded.
+
+| key | parameter | default | range / choices |
+|---|---|---|---|
+| `path` | Library (.dll / .so / .dylib) | "" | text |
+
+#### Subchain (a saved chain as a block)  (`subchain`)
+
+- in: none
+- out: none
+- keywords: subchain subgraph hierarchical block group reuse nested chain module podgraf blok hierarchiczny
+- Inside the chain: Subchain input / Subchain output blocks, numbered 1 .. 4 (section 13, *Subchains*).
+
+| key | parameter | default | range / choices |
+|---|---|---|---|
+| `chain` | Chain | 0 | list from the system (saved by name too, as `chain__name`) |
+| `file` | or a chain file (.json) | "" | text |
+
+#### Subchain input  (`subin`)
+
+- in: none
+- out: in (I/Q)
+- keywords: subchain input port hierarchical block wejscie podgrafu
+
+| key | parameter | default | range / choices |
+|---|---|---|---|
+| `n` | Input number | 1 | 1 .. 4 |
+| `kind` | Kind | 0 | 0 = I/Q, 1 = real, 2 = symbols / bits, 3 = frames |
+
+#### Subchain output  (`subout`)
+
+- in: out (anything)
+- out: none
+- keywords: subchain output port hierarchical block wyjscie podgrafu
+
+| key | parameter | default | range / choices |
+|---|---|---|---|
+| `n` | Output number | 1 | 1 .. 4 |
+| `kind` | Kind | 0 | 0 = I/Q, 1 = real, 2 = symbols / bits, 3 = frames |
+
+---
+
+## 13. Decoders that stay on: the map, logs, the network, headless, tests, plugins
+
+### Making a chain a decoder
+
+A chain is a decoder of its own once it knows its signal and says what it heard:
+
+| Block | What it gives the chain |
+|---|---|
+| **Tune** (Sources) | its frequency and channel width: the receiver's orange Analyzer channel goes there (the radio retunes when it is outside the band), when the chain starts or with *Tune now*. *Doppler: satellite tracking* hands the channel to the map's tracker: start tracking the satellite in MAP and the channel follows it. |
+| **Message log** (Network) | what the decoder heard, with the time and the frequency, kept in `pipeline_logs/<chain>.log` in the settings folder over all sessions (*Open log*, *Export*), like the built-in decoders' logs. |
+| **Position to map** (Network) | positions on the satellite map (orange, kind *Pipeline*): APRS (AX.25 frames or text), NMEA `$GPGGA` / `$GPRMC`, JSON `{"lat", "lon", "id"}`, text `id,lat,lon,label`, or two numbers at byte offsets of a binary frame. A Script can call `position(id, lat, lon, label, info)`. |
+
+**Stream tags.** Every stream carries the radio frequency it is centred on (from the
+receiver's channel, a SigMF recording or the File source's *Frequency*) and the receiver it
+came from; every block passes them on (a Frequency shift moves the frequency). Sinks stamp each
+frame with them and with the time - the map's clock, so a recording played back gets the
+recording's time.
+
+Example: an APRS decoder that stays on - the preset *AX.25 packet 1200 Bd (AFSK, APRS)*, plus a
+Tune block (144.800 MHz, 12.5 kHz), a Message log and Position to map on the HDLC deframer's
+frames, plus a KISS TCP server for APRSIS32 / Xastir. Save it; open it in a tab of its own.
+
+The satellite presets (LRPT, APT, HRPT) have a Tune block set to *only with Tune now* and
+Doppler by the tracker: pick the satellite in MAP, start tracking, press *Tune now*.
+
+### Files and the network
+
+| Block | Talks to |
+|---|---|
+| **File source** | a recording as the signal: WAV (I/Q or audio, 8 / 16 bit or float), SigMF (`.sigmf-meta` + `.sigmf-data`: `cf32_le`, `ci16_le`, `ci8`, `cu8`, `rf32_le`, `ri16_le`; its rate and frequency are used), raw `.cf32` / `.cfile` / `.cs16` / `.cs8` / `.cu8` / `.f32` / `.s16`. Real time, 2 - 10 x, or as fast as possible; loop or stop at the end. The same recording gives the same output every time: what tests need. |
+| **UDP receive / TCP client / ZeroMQ SUB** | raw samples (cf32, cs16, cs8, cu8, f32, s16) or bytes (each datagram / message a frame) from GNU Radio (*UDP Sink*, *TCP Sink* in server mode, *ZMQ PUB Sink*), gqrx's UDP audio, `rtl_tcp` (TCP client, *skip the rtl_tcp header*), or any program. |
+| **UDP send / TCP server / ZeroMQ PUB** | the other way: samples as raw items (GNU Radio's *UDP Source*, *TCP Source* in client mode, *ZMQ SUB Source*: item type `complex` for cf32, `float` for f32, `short` for s16 / cs16 interleaved, `byte` for cu8 / cs8), frames as JSON lines, text lines, hex lines or raw bytes. UDP datagrams are at most 1472 bytes, like GNU Radio's. |
+| **KISS TCP server** | AX.25 frames (from the HDLC deframer, without the FCS) to TNC clients: APRSIS32, Xastir, YAAC, PinPoint, direwolf's clients. Default port 8001 (direwolf's). |
+| **MQTT publish** | each frame a message on a topic (JSON by default: time, frequency, chain, hex, text), MQTT 3.1.1, QoS 0, user / password optional; reconnects by itself. Home Assistant, Node-RED, mosquitto. |
+| **JSON lines** | one JSON object per frame to stdout (headless: `orbitsdr --run ... | jq`) and / or a file. |
+
+The ZeroMQ blocks speak ZMTP 3 with the NULL mechanism (what GNU Radio uses), checked against
+libzmq 4.3.5 both ways. Nothing is sent while nobody listens (TCP / ZeroMQ / KISS servers);
+a slow client is dropped rather than stalling the chain; every network block works on a thread
+of its own, so the network never holds up the signal.
+
+A JSON line looks like this:
+
+```json
+{"time":"2026-11-21T12:21:33.956Z","unix":1795263693.956,"freq":144800000,"rx":1,"chain":"APRS","len":42,"hex":"82A0...","ax25":"SQ5ABC-9>APRS,WIDE1-1:!5214.07N/02100.73E>"}
+```
+
+`text` appears instead of `ax25` for a frame that reads as text.
+
+### Headless: a chain without the window (Raspberry Pi)
+
+```
+orbitsdr --run CHAIN [--source SPEC] [--freq HZ] [--rate S/s] [--gain DB]
+                     [--chan-offset HZ] [--chan-width HZ] [--seconds N] [--fast]
+                     [--set ID.KEY=VALUE ...] [--no-print] [--quiet]
+```
+
+- `CHAIN`: a chain file, or the name of a saved chain or a preset.
+- `--source`: `none` (the chain's own sources: generators, File source, network sources),
+  `file:PATH` (a recording), `rtl_tcp://HOST:PORT`, `rtlsdr[:INDEX]`.
+- The source goes to the chain's Channel input: the whole band, or the channel at
+  `--chan-offset` from `--freq`, `--chan-width` wide (as the orange Analyzer channel would).
+- What reaches a display or a sink (Text display, AX.25 packets, Message log ...) is printed as
+  JSON lines on stdout (`"block"` says which); progress and the sinks' state go to stderr every
+  10 s. Ctrl+C stops it cleanly (files are closed).
+- `--set 7.port=8002` changes block 7's parameter `port` (numbers, a choice's index or the start
+  of its name, texts) before the chain starts.
+- `--fast`: not real time - a recording as fast as the chain can take it.
+
+Examples:
+
+```
+# APRS on 144.800 MHz from an RTL-SDR, the frames to APRSIS32 over KISS (port 8001)
+orbitsdr --run "APRS" --source rtlsdr --freq 144.775e6 --rate 1.024e6 --chan-offset 25000 --chan-width 12500
+
+# a recording, as fast as possible, the decoded frames into jq
+orbitsdr --run chains/my-decoder.json --source file:pass.sigmf-meta --fast | jq .text
+
+# an RTL-SDR on another computer (rtl_tcp)
+orbitsdr --run "POCSAG" --source rtl_tcp://192.168.1.20:1234 --freq 169.65e6 --rate 1.2e6 --chan-offset 0 --chan-width 25000
+```
+
+A systemd service on a Raspberry Pi:
+
+```
+[Unit]
+Description=OrbitSDR APRS decoder
+After=network-online.target
+[Service]
+ExecStart=/opt/orbitsdr/orbitsdr --run /home/pi/aprs.json --source rtlsdr --freq 144.775e6 --rate 1.024e6 --chan-offset 25000 --chan-width 12500 --no-print --quiet
+Restart=always
+[Install]
+WantedBy=multi-user.target
+```
+
+`orbitsdr --list-blocks` lists the blocks and their parameters; `orbitsdr --doc-blocks [types]`
+writes their entries for section 12.
+
+### Test vectors
+
+`orbitsdr --test tests/vectors` runs every `*.test.json` in the folder: a chain on its own
+sources or on a recording, its output checked. It prints `ok` or `FAIL` with what was wrong and
+returns non-zero when anything failed, so it fits a CI job or a script you run before a commit.
+
+```json
+{
+  "name": "AX.25 1200 from a recording",
+  "prepare": [ {"chain": "chains/afsk-tx-record.json", "seconds": 6,
+                "set": ["2.m=BALLOON1,52.2297,21.0122,Test %n", "23.path={tmp}/afsk.wav"]} ],
+  "chain": "chains/afsk-rx.json",
+  "source": "file:{tmp}/afsk.wav",
+  "expect": [ {"block": 8, "contains": "BALLOON1,52.2297", "min_matches": 4},
+              {"block": 6, "not_contains": "garbage"} ]
+}
+```
+
+- `prepare`: chains run first (here: a transmitter writing a recording, so no binary file is
+  kept in the repository). `{tmp}` is a folder of the test's own, `{dir}` the test's folder.
+- `expect`: per block (by id), the frames that reached it: `min_frames`, `contains` (in at
+  least `min_matches` frames; AX.25 frames are matched as `SRC>DST:info`), `not_contains`.
+- Defaults: `fast: true`, `source: none`; `seconds` stops a chain without an end.
+
+The repository's vectors cover the lab presets (AFSK, LoRa, XOR, AES), AX.25 from a recording
+(both by `--source file:` and a File source block), every FEC block (Viterbi K=5 / 7, rate 1/2,
+1/3, punctured 3/4; RS (32,24) and (255,223) against the old CCSDS decoder; BCH (31,21) and
+shortened (63,45); Golay; the interleaver), the GFSK demodulator, the Channel + Resample blocks,
+the FLL, the equalizer and a subchain. To guard a decoder of your own, record a pass once (WAV
+file block, or SigMF from any program), write a test that expects what it decodes today, and run
+the tests after every change.
+
+### Error correction for your own decoders
+
+| Block | Covers |
+|---|---|
+| Convolutional encoder / Viterbi decoder (any K, rate, puncturing) | K = 3 .. 9, rate 1/2 or 1/3, polynomials in hex (`0x4F, 0x6D`) or octal (`171 133`; *bit order* says which end is the newest bit), puncturing by a pattern over the coded bits (`111001` = 3/4 from 1/2: the first bit's two outputs, the second's first, the third's second). Soft input (positive = 1); punctured places count as "no information". |
+| Reed-Solomon (any n, k) | GF(256) with any field polynomial (`0x11D`, CCSDS `0x187`), first root and root step, shortened codes (n < 255), the CCSDS dual basis, interleaving; encode or decode. |
+| BCH code | binary BCH, n = 2^m - 1 (m = 3 .. 10), any t, shortened (n smaller): POCSAG's (31,21) is m = 5, t = 2. |
+| Golay | (23,12) and the extended (24,12): 3 errors per word. |
+| Interleaver / deinterleaver | rows x columns, on bits or on the start of each frame. |
+| Bit errors (on purpose), Bit error rate (compare) | the lab around them: flip bits with a probability, and compare the bits that come out with the ones that went in (the delay is found by itself; *Ignore the first* skips the loops settling). |
+
+And for the signal: **Resample (I/Q, any rate)** (polyphase), **Channel (shift + filter +
+decimate)** (a frequency-translating FIR: one per channel makes a channelizer), **FLL band-edge**
+(coarse carrier lock before a Costas loop, pulls in a fraction of the symbol rate), **Equalizer**
+(CMA blind for PSK, or LMS decision directed for BPSK / QPSK, on symbols), **GFSK / GMSK
+demodulator** (discriminator, matched filter, Gardner clock recovery and decisions in one block).
+
+### Native plugins
+
+A block can be a shared library (`.dll`, `.so`, `.dylib`) written in C, C++, Rust ... against
+`sdk/orbitsdr_plugin.h`: one exported function, `orbitsdr_plugin()`, returns a table with the
+block's name, its inputs and outputs (I/Q, real, bits, frames; up to 4 each), up to 8 named
+parameters with defaults, and `create` / `destroy` / `set_param` / `reset` / `process`.
+`process()` gets each input's samples for the pass (with their rate, frequency tag and burst
+flag) and hands its results back through the host's `out_iq` / `out_real` / `out_bits` /
+`out_frame`, `set_rate`, `log`, `status`.
+
+```
+gcc -O2 -shared -fPIC -Isdk -o power_squelch.so sdk/examples/power_squelch.c -lm     (Linux)
+gcc -O2 -shared -Isdk -o power_squelch.dll sdk/examples/power_squelch.c               (Windows)
+```
+
+Put the library into the `plugins` folder next to `pipelines.json` (or give the full path), add
+**Plugin (native)** and pick it. Its ports, title and parameter names come from the library.
+The chain keeps the path and the values. A plugin runs inside OrbitSDR at C speed - and a crash
+in it takes OrbitSDR down, so test it in a headless run first.
+
+### Subchains
+
+A saved chain can be one block of another: **Subchain** (Code) runs it on its own inputs every
+pass. Inside the chain, **Subchain input** blocks (1 .. 4, each with its kind: I/Q, real,
+symbols / bits, frames) are its inputs and **Subchain output** blocks its outputs. "FSK demod +
+sync" becomes one block that is reused in several decoders, and a big decoder stays readable.
+*Open* opens the inner chain in a tab of its own to edit it; Save it there, then *Reload* the
+Subchain. A Subchain can also take a chain file (`file`), which is how a shared chain or a test
+refers to one. Subchains may nest (up to 8 deep), a chain can't contain itself.

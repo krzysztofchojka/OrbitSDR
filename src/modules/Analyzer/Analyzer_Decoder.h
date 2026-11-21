@@ -311,7 +311,7 @@ public:
         tmp.clear();
         ch.process(iq.data(), iq.size(), tmp);
         if (look) core.push(tmp.data(), tmp.size());   // captures go to the analysis thread
-        if (feed) pl::Hub::get().publish(rxId, tmp.data(), tmp.size(), outRate(w, sampleRate), inputInfo);
+        if (feed) pl::Hub::get().publish(rxId, tmp.data(), tmp.size(), outRate(w, sampleRate), inputInfo, chanHz > 1000000 ? (double)chanHz : 0.0);
     }
 
     bool handleEvent(const sf::Event& ev, const sf::RenderWindow& win) override {

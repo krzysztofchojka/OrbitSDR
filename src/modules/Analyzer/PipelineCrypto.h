@@ -38,7 +38,7 @@ public:
         addChoice("mode", "Keys", {"fixed", "counter (loop)", "random", "bank (list)"});
         addNum("bytes", "Key length", 1, 1, 32, 1, "bytes");
         addText("fixed", "Fixed key (hex)", "0x12");
-        addText("bank", "Bank (one hex key per line)", "0x12\n0x37\n0xAB");
+        addText("bank", "Bank (one hex key per line)", "0x12\n0x37\n0xAB").multiline = true;
         addNum("every", "Every", 1.0, 0.01, 3600, 0.1, "s", 2);
         showOnly("bytes", "mode", {1, 2});
         showOnly("fixed", "mode", {0});
@@ -57,9 +57,11 @@ public:
         while (std::getline(in, line)) { auto k = crypto::parseHex(line); if (!k.empty()) v.emplace_back(k.begin(), k.end()); }
         return v;
     }
-    void reset() override { counter = 0; bankIdx = 0; t = 0.0; last.clear(); emitted = 0; }
+    void reset() override { counter = 0; bankIdx = 0; t = 1e9; last.clear(); emitted = 0; }
     void process(const std::vector<const Stream*>&) override {
         Stream& o = out[0]; o.clear(); o.type = PT::Frames; o.rate = 0;
+        // the first key at once, and a new one at once after a parameter changed (a key typed in)
+        if (changed(1.0)) t = 1e9;
         t += tick;
         if (t < num("every")) return;
         t = 0.0;
@@ -106,16 +108,26 @@ public:
     }
     std::string status() const override { return warnKey; }
     std::string warnKey;
+    // The key from the "key" input stays in use until the next one comes: a Key source sends
+    // a key now and then, and between two of them this used to fall back to the parameter's
+    // key (so the output flipped between two keys).
+    std::vector<uint8_t> wiredKey;
+    void reset() override { wiredKey.clear(); }
     void process(const std::vector<const Stream*>& in) override {
         Stream& o = out[0]; o.clear(); o.type = PT::Frames;
+        if (in[1] && !in[1]->frames.empty()) wiredKey = in[1]->frames.back();
+        if (!in[1]) wiredKey.clear();
         if (!in[0]) return;
         o.rate = in[0]->rate; o.newBurst = in[0]->newBurst;
         const int algo = choice("algo");
         const bool ctr = algo < 2;
         const size_t want = (algo == 1 || algo == 3) ? 32 : 16;
-        std::vector<uint8_t> key = in[1] && !in[1]->frames.empty() ? in[1]->frames.back() : crypto::parseHex(text("key"));
+        const bool wired = in[1] != nullptr;
+        if (wired && wiredKey.empty()) { warnKey = "waiting for a key on the key input"; return; }
+        std::vector<uint8_t> key = wired ? wiredKey : crypto::parseHex(text("key"));
         if (key.size() != want) { warnKey = "key must be " + std::to_string(want) + " bytes (" + std::to_string(key.size()) + " given)"; return; }
-        warnKey = ctr ? "AES CTR" : "AES ECB";
+        warnKey = std::string(ctr ? "AES CTR" : "AES ECB") + (wired ? ", key from input " : ", key ") +
+                  crypto::toHex(key.data(), std::min<size_t>(key.size(), 4)) + (key.size() > 4 ? " .." : "");
         crypto::Aes aes; aes.setKey(key.data(), key.size());
         uint8_t nonce[16] = {};
         if (ctr) { auto nv = crypto::parseHex(text("nonce")); for (size_t i = 0; i < nv.size() && i < 16; i++) nonce[i] = nv[i]; }

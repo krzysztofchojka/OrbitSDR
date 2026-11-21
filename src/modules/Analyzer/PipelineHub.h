@@ -48,7 +48,7 @@ public:
     std::set<int> taking() { std::lock_guard<std::mutex> l(fm); return want; }
 
     // A receiver's channel samples (its DSP thread): to every input that takes it
-    void feed(int rx, const CF* x, size_t n, double rate, const std::string& info) {
+    void feed(int rx, const CF* x, size_t n, double rate, const std::string& info, double freqHz = 0.0) {
         {
             std::lock_guard<std::mutex> l(fm);
             for (auto& kv : feeds) {
@@ -58,6 +58,7 @@ public:
                 f.q.emplace_back(x, x + n);
                 f.queued += n;
                 f.info = info;
+                f.freqHz = freqHz;
                 // more than a second waiting (this pipeline is too slow): the oldest go
                 while (f.q.size() > 1 && (double)f.queued > rate) {
                     f.queued -= f.q.front().size();
@@ -80,6 +81,7 @@ private:
         double rate = 0.0;
         std::string info;
         long long dropped = 0;
+        double freqHz = 0.0;
     };
     std::mutex fm;
     std::condition_variable cv;
@@ -89,7 +91,7 @@ private:
     std::thread th;
     std::atomic<double> loadAvg {0.0};
 
-    struct Got { std::vector<CF> x; double rate = 0.0; std::string info; long long dropped = 0; int rx = -1; };
+    struct Got { std::vector<CF> x; double rate = 0.0; std::string info; long long dropped = 0; int rx = -1; double freqHz = 0.0; };
 
     void loop() {
         using clk = std::chrono::steady_clock;
@@ -120,7 +122,7 @@ private:
                         f.queued -= f.q.front().size();
                         f.q.pop_front();
                     }
-                    g.rate = f.rate; g.info = f.info; g.dropped = f.dropped; g.rx = f.rx;
+                    g.rate = f.rate; g.info = f.info; g.dropped = f.dropped; g.rx = f.rx; g.freqHz = f.freqHz;
                     any = any || !g.x.empty();
                 }
             }
@@ -153,6 +155,8 @@ private:
                     const auto it = got.find(in->id);
                     const bool mine = it != got.end() && it->second.rx == rx;
                     s.rate = mine ? it->second.rate : 0.0;
+                    s.freqHz = mine ? it->second.freqHz : 0.0;
+                    s.rx = rx > 0 ? rx : 0;
                     if (mine) s.iq.swap(it->second.x);
                     // the first input with samples paces the generators
                     if (tick < 0.0 && !s.iq.empty() && s.rate > 0) tick = s.iq.size() / s.rate;
@@ -194,20 +198,22 @@ public:
         Workspace* p = w.get();
         p->editor.setFont(font);
         p->editor.chainInUse = [this, p](const std::string& name) {
-            for (Workspace* o : list()) if (o != p && o->editor.title() == name) return true;
+            for (Workspace* o : list()) if (o != p && !name.empty() && o->editor.savedName() == name) return true;
             return false;
         };
         bool opened = false;
-        if (!chain.empty() && !openIn(chain, nullptr)) opened = p->editor.openChain(chain);
-        if (!opened) p->editor.newChain(chain.empty() ? "Pipeline" : chain);
+        if (!chain.empty() && (chain == PipelineEditor::SANDBOX_KEY || !openIn(chain, nullptr))) opened = p->editor.openChain(chain);
+        if (!opened) p->editor.newChain(chain.empty() || chain == PipelineEditor::SANDBOX_KEY ? "Untitled" : chain);
         if (!rx.empty()) p->editor.setSource(rx);
         std::lock_guard<std::mutex> l(m);
         tabs.push_back(std::move(w));
         return p;
     }
-    void close(Workspace* w) {
+    // keep: the tab's unsaved changes become the sandbox (closed by the user); false (exit):
+    // only a change still waiting is written, so the sandbox stays the last thing worked on
+    void close(Workspace* w, bool keep = true) {
         if (!w) return;
-        w->editor.saveIfChanged();
+        if (keep) w->editor.leaving(); else w->editor.flush();
         std::unique_ptr<Workspace> gone;
         {
             std::lock_guard<std::mutex> l(m);
@@ -244,9 +250,9 @@ public:
         for (auto& t : tabs) if (t->uid == uid) return t.get();
         return nullptr;
     }
-    // the tab that has chain `name` open (other than `except`), or nullptr
+    // the tab that has the saved chain `name` open (other than `except`), or nullptr
     Workspace* openIn(const std::string& name, Workspace* except) {
-        for (Workspace* w : list()) if (w != except && w->editor.title() == name) return w;
+        for (Workspace* w : list()) if (w != except && !name.empty() && w->editor.savedName() == name) return w;
         return nullptr;
     }
     // the first tab that takes receiver `rx`, or nullptr
@@ -271,9 +277,9 @@ public:
         return s;
     }
     // A receiver's channel samples (its DSP thread)
-    void publish(int rx, const CF* x, size_t n, double rate, const std::string& info) {
+    void publish(int rx, const CF* x, size_t n, double rate, const std::string& info, double freqHz = 0.0) {
         std::lock_guard<std::mutex> l(m);
-        for (auto& t : tabs) if (t->takes(rx)) t->feed(rx, x, n, rate, info);
+        for (auto& t : tabs) if (t->takes(rx)) t->feed(rx, x, n, rate, info, freqHz);
     }
 
 private:

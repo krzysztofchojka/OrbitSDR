@@ -1179,14 +1179,27 @@ public:
     XorBytes() { type = "xorbytes"; title = "XOR bytes with a key"; category = "Frames";
                  ins = {{"frames", PT::Frames}, {"key", PT::Frames}}; setOuts({{"frames", PT::Frames}});
                  addText("key", "Key (hex bytes)", "0x12"); }
+    // the key last seen on the "key" input: in use until the next one (a Key source sends one
+    // now and then; between two of them the parameter's key must not take over)
+    std::vector<uint8_t> wiredKey, usedKey;
+    void reset() override { wiredKey.clear(); }
+    std::string status() const override {
+        if (usedKey.empty()) return "";
+        std::string h;
+        char b[4];
+        for (size_t i = 0; i < usedKey.size() && i < 8; i++) { std::snprintf(b, sizeof(b), "%02X", usedKey[i]); h += (i ? " " : "") + std::string(b); }
+        return "key " + h + (usedKey.size() > 8 ? " .." : "");
+    }
     void process(const std::vector<const Stream*>& in) override {
         Stream& o = out[0]; o.clear(); o.type = PT::Frames;
+        if (in[1] && !in[1]->frames.empty()) wiredKey = in[1]->frames.back();
+        if (!in[1]) wiredKey.clear();
         if (!in[0]) return;
         o.rate = in[0]->rate; o.newBurst = in[0]->newBurst;
         // the key: the "key" input's latest frame when one is wired (a Key source), else the
         // parameter "0x12", "12", "12 34", "0x1234" (hex digits, two per byte)
         std::vector<uint8_t> key;
-        if (in[1] && !in[1]->frames.empty()) key = in[1]->frames.back();
+        if (in[1]) key = wiredKey;
         else {
             std::string t = text("key"), hex;
             if (t.size() >= 2 && t[0] == '0' && (t[1] == 'x' || t[1] == 'X')) t = t.substr(2);
@@ -1194,6 +1207,7 @@ public:
             if (hex.size() % 2) hex = "0" + hex;
             for (size_t i = 0; i + 1 < hex.size(); i += 2) key.push_back((uint8_t)std::strtol(hex.substr(i, 2).c_str(), nullptr, 16));
         }
+        usedKey = key;
         for (const auto& f : in[0]->frames) {
             std::vector<uint8_t> g = f;
             if (!key.empty()) for (size_t i = 0; i < g.size(); i++) g[i] ^= key[i % key.size()];
@@ -1420,7 +1434,10 @@ class WavSink : public Block {
     }
     void stop() { if (f.is_open()) { header(); f.close(); msg = "saved " + path; } }
 public:
-    WavSink() { type = "wavsink"; title = "WAV file (record)"; category = "Sinks"; ins = {{"in", PT::Any}}; }
+    WavSink() { type = "wavsink"; title = "WAV file (record)"; category = "Sinks"; ins = {{"in", PT::Any}};
+                addChoice("start", "Start", {"with the Record button", "at once (headless runs, test vectors)"});
+                addText("path", "File (empty: recordings folder)", ""); }
+    bool autoStarted = false;
     ~WavSink() override { stop(); }
     std::vector<std::string> buttons() const override { return {f.is_open() ? "Stop" : "Record"}; }
     std::string status() const override {
@@ -1431,10 +1448,11 @@ public:
     bool wantStart = false;
     void process(const std::vector<const Stream*>& in) override {
         if (!in[0] || in[0]->rate <= 0) return;
+        if (choice("start") == 1 && !autoStarted) { autoStarted = true; wantStart = true; frames = 0; }
         if (wantStart) {
             wantStart = false;
             ch = in[0]->type == PT::IQ ? 2 : 1; rate = (uint32_t)std::lround(in[0]->rate);
-            path = outPath(ch == 2 ? "pipeline_iq" : "pipeline_audio", ".wav");
+            path = text("path").empty() ? outPath(ch == 2 ? "pipeline_iq" : "pipeline_audio", ".wav") : text("path");
             f.open(path, std::ios::binary);
             if (!f) { msg = "could not write " + path; return; }
             header();

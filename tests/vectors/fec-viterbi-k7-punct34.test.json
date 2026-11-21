@@ -1,0 +1,12 @@
+{
+  "name": "Viterbi K=7 punctured to 3/4 (octal 171 133)",
+  "chain": "chains/fec-viterbi-k7-punct34.json",
+  "seconds": 8,
+  "expect": [
+    {
+      "block": 9,
+      "contains": "(0 errors in",
+      "min_matches": 3
+    }
+  ]
+}

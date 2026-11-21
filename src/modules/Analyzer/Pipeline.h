@@ -33,6 +33,15 @@
 #include <sys/stat.h>
 #include "../../orbit/Json.h"
 #include "AnalyzerCore.h"
+#include "PipelineNet.h"               // sockets, ZeroMQ / MQTT / KISS framing (the I/O blocks, PipelineIO.h)
+#include "../Core/AprsPosition.h"      // Position to map: APRS positions (and PositionBus)
+#include "../Core/ModuleLog.h"         // Message log: a decoder's log file
+#include "../../../sdk/orbitsdr_plugin.h"   // Plugin (native): the C ABI of plugins (PipelinePlugin.h)
+#ifdef _WIN32
+#include <windows.h>                   // LoadLibrary (after winsock2.h, PipelineNet.h)
+#else
+#include <dlfcn.h>
+#endif
 
 // =====================================================================
 //  Signal pipeline: blocks connected by wires, fed with the analyzer
@@ -75,6 +84,11 @@ struct Stream {
     double rate = 0.0;
     bool newBurst = false;
     int levels = 2;                 // symbols: how many values (2 = bits)
+    // Metadata (the "tags" of the stream), carried through every block by the pipeline:
+    // the radio frequency the baseband is centred on (Hz, 0: unknown) - a Frequency shift
+    // moves it - and the receiver it came from. Sinks stamp frames with them and the time.
+    double freqHz = 0.0;
+    int rx = 0;
     std::vector<CF> iq;
     std::vector<float> re;
     std::vector<uint8_t> sym;
@@ -101,7 +115,16 @@ struct EditorHooks {
     std::function<void(int stream)> audioClose;
     // the receivers a Channel input can take: "RX1  RTL-SDR  101.700" ... (the first word is the key)
     std::function<std::vector<std::string>()> receivers;
+    std::function<std::string()> openFileDialog;                                      // File source: a recording ("" = cancelled)
+    // Tune block: put receiver `rx`'s Analyzer channel on freqHz, widthHz wide (retuning the
+    // radio when it is outside the band); doppler: the map's satellite tracking moves that
+    // channel from now on. Any thread (main.cpp applies it on the UI thread); returns a status
+    std::function<std::string(int rx, double freqHz, double widthHz, bool doppler)> tuneChannel;
+    std::function<void(const std::string& name)> openChainTab;                      // Subchain "Open": the chain in a tab
 };
+
+// The chain being run on this thread (Pipeline::run sets it): sinks name it in what they write
+inline const std::string*& runningChain() { thread_local const std::string* p = nullptr; return p; }
 inline EditorHooks& hooks() { static EditorHooks h; return h; }
 
 struct Param {
@@ -116,6 +139,7 @@ struct Param {
     std::vector<std::string> fixed;
     bool keyFirstWord = false;      // the same entry when the first word matches ("RX1  ..." stays RX1)
     bool hidden = false;            // saved, but not listed on the block (a Script's code: edited outside)
+    bool multiline = false;         // a text of several lines (Shift+Enter: a new line)
     // shown only while the choice parameter `showKey` has one of the values in showWhen
     std::string showKey;
     std::vector<int> showWhen;
@@ -243,6 +267,8 @@ public:
 
     virtual ~Block() {}
     virtual void reset() {}
+    // the parameters were just read from a saved chain (a Plugin loads its library: its ports)
+    virtual void paramsLoaded() {}
     virtual void process(const std::vector<const Stream*>& in) = 0;
     virtual std::string status() const { return ""; }
     virtual std::vector<std::string> buttons() const { return {}; }
@@ -1346,6 +1372,10 @@ public:
 #include "PipelineCrypto.h"   // Crypto teaching blocks (Key source, Cipher, Brute force)
 
 #include "PipelineTelemetry.h" // packets by a length field, telemetry fields of a frame
+#include "PipelineIO.h"        // files and the network: sources, sinks, message log, position to map
+#include "PipelinePlugin.h"    // Plugin (native): a block in a .dll / .so (sdk/orbitsdr_plugin.h)
+#include "PipelineFec.h"       // general FEC: Viterbi (any K / rate / puncturing), RS (any n, k), BCH, Golay, interleaver, BER
+#include "PipelineDsp2.h"      // Resample I/Q, Channel (xlating FIR), FLL band-edge, equalizer, GFSK demodulator
 
 // ---------------------------------------------------------------------
 //  Registry: the palette lists the blocks in this order, grouped by category
@@ -1358,6 +1388,8 @@ inline const std::vector<BlockInfo>& blockList() {
         {"srciq", "Signal source (I/Q)", "Sources"}, {"srcreal", "Signal source (real)", "Sources"},
         {"noiseiq", "Noise source (I/Q)", "Sources"}, {"noisereal", "Noise source (real)", "Sources"},
         {"bitsrc", "Bit source (random / PRBS)", "Sources"}, {"patsrc", "Pattern source", "Sources"}, {"msgsrc", "Message source", "Sources"},
+        {"filesrc", "File source (I/Q / audio)", "Sources"}, {"udpsrc", "UDP receive", "Sources"}, {"tcpsrc", "TCP client (receive)", "Sources"},
+        {"zmqsub", "ZeroMQ SUB (receive)", "Sources"}, {"tune", "Tune (the decoder's frequency, Doppler)", "Sources"},
         // arithmetic and types
         {"add", "Add  (a + b)", "Math"}, {"sub", "Subtract  (a - b)", "Math"}, {"mul", "Multiply  (a x b)", "Math"},
         {"mulconj", "Multiply conjugate  (a x b*)", "Math"}, {"affine", "Multiply / add constant", "Math"}, {"gain", "Gain (dB)", "Math"},
@@ -1371,29 +1403,35 @@ inline const std::vector<BlockInfo>& blockList() {
         // rates
         {"upsample", "Upsample (x N)", "Resampling"}, {"downsample", "Downsample (keep 1 in N)", "Resampling"},
         {"decim", "Decimate (average N, I/Q)", "Resampling"}, {"resample", "Resample (real, any rate)", "Resampling"},
+        {"resampleiq", "Resample (I/Q, any rate)", "Resampling"},
         // the channel
         {"shift", "Frequency shift", "Channel"}, {"agc", "AGC", "Channel"}, {"gate", "Burst gate (trigger)", "Channel"},
+        {"xlate", "Channel (shift + filter + decimate)", "Channel"},
         // demodulators
         {"fm", "FM demodulator", "Demodulate"}, {"am", "AM demodulator", "Demodulate"}, {"ssb", "SSB / real part", "Demodulate"},
         {"phase", "Phase demodulator", "Demodulate"}, {"fsktones", "FSK tone detector", "Demodulate"}, {"matrix", "Stereo matrix", "Demodulate"},
-        {"lora", "LoRa receiver", "Demodulate"},
+        {"lora", "LoRa receiver", "Demodulate"}, {"gfsk", "GFSK / GMSK demodulator", "Demodulate"},
         // synchronisation and decisions
         {"symsync", "Symbol sync (real)", "Sync"}, {"clockiq", "Clock recovery (I/Q)", "Sync"}, {"decide", "Slicer (decision)", "Sync"},
         {"threshold", "Threshold (with hysteresis)", "Sync"}, {"slicer", "Clock recovery + slicer", "Sync"}, {"costas", "Costas loop", "Sync"},
         {"pilot", "Pilot PLL", "Sync"}, {"oqpsk", "OQPSK -> QPSK (half-symbol delay)", "Sync"}, {"softbits", "Soft bits (I, Q)", "Sync"},
+        {"fll", "FLL band-edge (coarse carrier)", "Sync"}, {"equalizer", "Equalizer (CMA / LMS)", "Sync"},
         // the transmitter's side
         {"levels", "Bits to levels (NRZ, 4-level ...)", "Modulate"}, {"psk", "Bits to PSK / QAM symbols", "Modulate"},
         {"fmmod", "FM modulator", "Modulate"}, {"ammod", "AM modulator", "Modulate"},
         {"convenc", "Convolutional encoder (K=7, 1/2)", "Modulate"}, {"hdlcframer", "HDLC framer", "Modulate"},
-        {"loramod", "LoRa modulator", "Modulate"},
+        {"loramod", "LoRa modulator", "Modulate"}, {"convenc2", "Convolutional encoder (any K, rate, puncturing)", "Modulate"},
         // bits
         {"map", "Symbols to bits", "Bits"}, {"invbits", "Invert bits", "Bits"}, {"nrzi", "NRZI decode", "Bits"}, {"manch", "Manchester decode", "Bits"},
         {"diffbits", "Differential (bits)", "Bits"}, {"diff", "Differential decode (soft)", "Bits"}, {"lfsr", "Scrambler / descrambler (LFSR)", "Bits"},
         {"g3ruh", "G3RUH descrambler", "Bits"}, {"derand", "Derandomize (CCSDS)", "Bits"}, {"sync", "Frame sync", "Bits"},
         {"codedsync", "Coded sync + QPSK phase", "Bits"}, {"viterbi", "Viterbi decoder (K=7, 1/2)", "Bits"},
+        {"viterbi2", "Viterbi decoder (any K, rate, puncturing)", "Bits"}, {"bch", "BCH code (binary)", "Bits"}, {"golay", "Golay (23,12) / (24,12)", "Bits"},
+        {"interleave", "Interleaver / deinterleaver", "Bits"}, {"biterr", "Bit errors (on purpose)", "Bits"}, {"ber", "Bit error rate (compare)", "Bits"},
         {"pack", "Bits to bytes (frames)", "Bits"}, {"unpack", "Bytes to bits (frames)", "Bits"}, {"hdlc", "HDLC deframer", "Bits"},
         // frames and packets
         {"crc", "CRC check / append", "Frames"}, {"slice", "Bytes of a frame (from, count)", "Frames"}, {"xorbytes", "XOR bytes with a key", "Frames"}, {"rs", "Reed-Solomon (255,223)", "Frames"},
+        {"rs2", "Reed-Solomon (any n, k; encode / decode)", "Frames"},
         {"ccsds", "CCSDS packets (from VCDU)", "Frames"}, {"msumr", "Meteor MSU-MR image", "Frames"},
         {"lenpkt", "Packets by a length field", "Frames"}, {"fields", "Telemetry fields (decode a frame)", "Frames"},
         // pictures
@@ -1409,11 +1447,16 @@ inline const std::vector<BlockInfo>& blockList() {
         {"framesview", "Frames view (hex)", "Displays"}, {"ax25", "AX.25 packets", "Displays"}, {"image", "Image view", "Displays"},
         {"analyzer", "Analyzer", "Displays"},
         // code
-        {"script", "Script (Lua)", "Code"},
+        {"script", "Script (Lua)", "Code"}, {"plugin", "Plugin (native .dll / .so)", "Code"},
+        {"subchain", "Subchain (a saved chain as a block)", "Code"}, {"subin", "Subchain input", "Code"}, {"subout", "Subchain output", "Code"},
         // crypto (teaching labs)
         {"keysrc", "Key source", "Crypto"}, {"cipher", "Cipher (AES)", "Crypto"}, {"xorbrute", "Brute force (XOR key)", "Crypto"},
         // outputs
         {"audio", "Audio out (speaker / sound card)", "Sinks"}, {"wavsink", "WAV file (record)", "Sinks"}, {"bytesink", "Byte file (record)", "Sinks"},
+        // files and the network
+        {"msglog", "Message log", "Network"}, {"mapsink", "Position to map", "Network"}, {"jsonout", "JSON lines (stdout / file)", "Network"},
+        {"udpsink", "UDP send", "Network"}, {"tcpsink", "TCP server (send)", "Network"}, {"zmqpub", "ZeroMQ PUB (send)", "Network"},
+        {"kiss", "KISS TCP server (AX.25)", "Network"}, {"mqtt", "MQTT publish", "Network"},
     };
     return l;
 }
@@ -1536,11 +1579,43 @@ inline const char* blockTags(const std::string& t) {
         {"audio", "audio speaker sound card output headphones play dzwiek glosnik karta dzwiekowa sluchawki"},
         {"wavsink", "wav file record save output iq recording zapis nagrywanie plik"},
         {"bytesink", "file record save bytes binary output dump zapis plik binarny"},
+        {"filesrc", "file recording playback wav sigmf iq cf32 cs16 cs8 cu8 rtl_sdr hackrf replay test vector nagranie plik odtwarzanie"},
+        {"udpsrc", "udp network receive socket gnu radio gqrx stream iq audio siec odbior"},
+        {"tcpsrc", "tcp client network receive socket gnu radio rtl_tcp stream iq siec odbior klient"},
+        {"zmqsub", "zeromq zmq sub subscribe gnu radio network receive siec odbior"},
+        {"tune", "tune frequency channel width decoder doppler satellite tracking default frequency strojenie czestotliwosc dekoder satelita"},
+        {"msglog", "message log decoder log file history export messages dziennik log komunikaty historia"},
+        {"mapsink", "map position gps nmea aprs lat lon tracker location mapa pozycja polozenie"},
+        {"jsonout", "json jsonl stdout file output headless pipe jq export wyjscie"},
+        {"udpsink", "udp network send socket gnu radio stream output siec wysylanie"},
+        {"tcpsink", "tcp server network send socket gnu radio stream output siec serwer wysylanie"},
+        {"zmqpub", "zeromq zmq pub publish gnu radio network send siec publikowanie"},
+        {"kiss", "kiss tnc ax25 aprs direwolf aprsis32 xastir yaac packet tcp server"},
+        {"mqtt", "mqtt home assistant node red mosquitto iot broker publish sensor czujnik"},
+        {"convenc2", "convolutional encoder fec k5 k7 k9 rate 1/2 1/3 punctured 2/3 3/4 koder splotowy"},
+        {"viterbi2", "viterbi decoder convolutional fec any constraint length rate puncturing depuncture k5 k9 dekoder korekcja bledow"},
+        {"rs2", "reed solomon rs encode decode fec shortened any n k gf polynomial ccsds dvb korekcja bledow"},
+        {"bch", "bch code pocsag 31 21 binary fec encode decode correct korekcja bledow"},
+        {"golay", "golay 23 12 24 12 fec p25 dmr voice header correct korekcja bledow"},
+        {"interleave", "interleaver deinterleaver block rows columns burst errors przeplot"},
+        {"biterr", "bit errors inject noise channel test ber flip lab bledy bitowe"},
+        {"ber", "bit error rate ber meter compare test measure lab stopa bledow"},
+        {"resampleiq", "resample iq complex any rate polyphase rational fractional zmiana czestotliwosci probkowania"},
+        {"xlate", "channel xlating fir frequency translating decimate channelizer filter tune kanal filtr decymacja"},
+        {"fll", "fll band edge frequency lock loop carrier coarse offset pull in petla czestotliwosci"},
+        {"equalizer", "equalizer cma lms adaptive multipath isi blind decision directed korektor"},
+        {"gfsk", "gfsk gmsk fsk demodulator bluetooth ble ais cc1101 nrf24 si4463 clock recovery demodulator"},
+        {"subchain", "subchain subgraph hierarchical block group reuse nested chain module podgraf blok hierarchiczny"},
+        {"subin", "subchain input port hierarchical block wejscie podgrafu"},
+        {"subout", "subchain output port hierarchical block wyjscie podgrafu"},
+        {"plugin", "plugin native dll so shared library c abi oot out of tree module fast custom block wtyczka natywna biblioteka"},
     };
     const auto it = m.find(t);
     return it == m.end() ? "" : it->second;
 }
 
+// blocks defined after the Pipeline class (Subchain, PipelineSub.h)
+inline std::unique_ptr<Block> makeLateBlock(const std::string& t);
 inline std::unique_ptr<Block> makeBlockRaw(const std::string& t) {
     if (t == "input") return std::make_unique<InputBlock>(true);
     if (t == "rxin") return std::make_unique<InputBlock>(false);
@@ -1658,6 +1733,34 @@ inline std::unique_ptr<Block> makeBlockRaw(const std::string& t) {
     if (t == "loramod") return std::make_unique<LoraMod>();
     if (t == "lenpkt") return std::make_unique<LengthPackets>();
     if (t == "fields") return std::make_unique<FieldsBlock>();
+    if (t == "filesrc") return std::make_unique<FileSourceBlock>();
+    if (t == "udpsrc") return std::make_unique<UdpSource>();
+    if (t == "tcpsrc") return std::make_unique<TcpSource>(false);
+    if (t == "zmqsub") return std::make_unique<TcpSource>(true);
+    if (t == "msglog") return std::make_unique<MessageLog>();
+    if (t == "mapsink") return std::make_unique<MapSink>();
+    if (t == "jsonout") return std::make_unique<JsonOut>();
+    if (t == "udpsink") return std::make_unique<UdpSink>();
+    if (t == "tcpsink") return std::make_unique<TcpServerSink>(TcpServerSink::Plain);
+    if (t == "zmqpub") return std::make_unique<TcpServerSink>(TcpServerSink::Zmq);
+    if (t == "kiss") return std::make_unique<TcpServerSink>(TcpServerSink::Kiss);
+    if (t == "mqtt") return std::make_unique<MqttSink>();
+    if (t == "tune") return std::make_unique<TuneBlock>();
+    if (t == "plugin") return std::make_unique<PluginBlock>();
+    if (t == "convenc2") return std::make_unique<ConvEncoderGen>();
+    if (t == "viterbi2") return std::make_unique<ViterbiGen>();
+    if (t == "rs2") return std::make_unique<RsGeneral>();
+    if (t == "bch") return std::make_unique<BchBlock>();
+    if (t == "golay") return std::make_unique<GolayBlock>();
+    if (t == "interleave") return std::make_unique<InterleaveBlock>();
+    if (t == "biterr") return std::make_unique<BitErrors>();
+    if (t == "ber") return std::make_unique<BerMeter>();
+    if (t == "resampleiq") return std::make_unique<ResampleIQ>();
+    if (t == "xlate") return std::make_unique<XlateBlock>();
+    if (t == "fll") return std::make_unique<FllBandEdge>();
+    if (t == "equalizer") return std::make_unique<EqualizerBlock>();
+    if (t == "gfsk") return std::make_unique<GfskDemod>();
+    if (auto late = makeLateBlock(t)) return late;
     return nullptr;
 }
 
@@ -1685,6 +1788,7 @@ inline sf::Color categoryColor(const std::string& c) {
     if (c == "Control") return sf::Color(80, 200, 150);
     if (c == "Code") return sf::Color(240, 220, 90);
     if (c == "Crypto") return sf::Color(210, 130, 230);
+    if (c == "Network") return sf::Color(90, 210, 190);
     return sf::Color(120, 125, 140);   // Displays
 }
 
@@ -1840,6 +1944,7 @@ public:
     // this step stands for (generators make that much signal)
     void run(double tick) {
         if (orderDirty) computeOrder();
+        runningChain() = &name;
         std::vector<const Stream*> ins;
         for (Unit& u : units) {
             if (u.loop) { runLoop(u, tick); continue; }
@@ -1855,6 +1960,7 @@ public:
             if (b->syncInputs) lineUp(b, ins);
             b->process(ins);
             b->cpuAcc += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            carryTags(b, ins);
         }
         // the blocks' share of real time, about twice a second
         cpuSignal += tick;
@@ -1864,6 +1970,16 @@ public:
         }
     }
     double cpuSignal = 0.0;   // seconds of signal since the CPU shares were updated
+
+    // The stream's tags go on from the first input that has them (a source that sets its own -
+    // a File source with a SigMF recording - keeps them); a Frequency shift moves the frequency
+    static void carryTags(Block* b, const std::vector<const Stream*>& ins) {
+        const Stream* from = nullptr;
+        for (const Stream* s : ins) if (s && (s->freqHz != 0.0 || s->rx)) { from = s; break; }
+        if (!from) return;
+        for (auto& o : b->out) { o.freqHz = from->freqHz; o.rx = from->rx; }
+        if (b->type == "shift" && from->freqHz != 0.0) for (auto& o : b->out) o.freqHz = from->freqHz + b->num("hz");
+    }
 
     // The inputs of b, checked for their kind; `source` gives the stream behind a wire
     template <typename F>
@@ -1971,6 +2087,7 @@ public:
                 if (b->syncInputs) lineUp(b, ins);
                 b->process(ins);
                 b->cpuAcc += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+                carryTags(b, ins);
             }
             for (Block* d : delays) {
                 const Link* lk = linkInto(d->id, 0);
@@ -2107,7 +2224,9 @@ public:
     }
 
     // Replaces this pipeline with the JSON one; false (and unchanged) if it is not a pipeline
-    bool fromJson(const orbit::JsonValue& v, std::string& err) {
+    // adjust (headless --set): changes a block's parameters after they are read, before the
+    // block sees them (a Subchain / Plugin learns its ports from them) and before the wires
+    bool fromJson(const orbit::JsonValue& v, std::string& err, const std::function<void(Block&)>& adjust = nullptr) {
         const orbit::JsonValue* ns = v.get("nodes");
         if (!ns || ns->type != orbit::JsonValue::Array) { err = "no \"nodes\" array"; return false; }
         std::vector<std::unique_ptr<Block>> nn;
@@ -2138,6 +2257,8 @@ public:
                 }
             }
             if (b->type == "input") { if (haveInput) continue; haveInput = true; }
+            if (adjust) adjust(*b);
+            b->paramsLoaded();
             b->refreshChoices();
             maxId = std::max(maxId, b->id);
             nn.push_back(std::move(b));
@@ -2367,5 +2488,13 @@ private:
         return o;
     }
 };
+
+#include "PipelineSub.h"   // Subchain: a saved chain as one block (needs the Pipeline and the store)
+inline std::unique_ptr<Block> makeLateBlock(const std::string& t) {
+    if (t == "subchain") return std::make_unique<SubchainBlock>();
+    if (t == "subin") return std::make_unique<SubInput>();
+    if (t == "subout") return std::make_unique<SubOutput>();
+    return nullptr;
+}
 
 } // namespace pl

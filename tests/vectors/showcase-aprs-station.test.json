@@ -1,0 +1,30 @@
+{
+  "name": "Showcase: APRS station preset from a recording (map, log, KISS, UDP, MQTT)",
+  "prepare": [
+    {
+      "chain": "chains/afsk-tx-record.json",
+      "seconds": 6,
+      "set": [
+        "2.m=SP5DEMO-9,52.2297,21.0122,OrbitSDR demo %n",
+        "23.path={tmp}/aprs.wav"
+      ]
+    }
+  ],
+  "chain": "../../assets/pipelines/33-aprs-station-map-log-kiss-udp-mqtt.json",
+  "source": "file:{tmp}/aprs.wav",
+  "set": [
+    "12.file=1"
+  ],
+  "expect": [
+    {
+      "block": 8,
+      "contains": "SP5DEMO-9,52.2297",
+      "min_matches": 4
+    },
+    {
+      "block": 11,
+      "contains": "SP5DEMO-9",
+      "min_matches": 4
+    }
+  ]
+}

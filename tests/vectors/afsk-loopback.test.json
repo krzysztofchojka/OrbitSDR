@@ -1,0 +1,12 @@
+{
+  "name": "AFSK 1200 modem loopback (lab preset)",
+  "chain": "../../assets/pipelines/10-lab-afsk-1200-modem-loopback-no-radio.json",
+  "seconds": 8,
+  "expect": [
+    {
+      "block": 21,
+      "contains": "Hello from OrbitSDR",
+      "min_matches": 5
+    }
+  ]
+}

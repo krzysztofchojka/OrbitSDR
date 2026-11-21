@@ -16,9 +16,15 @@
 //     on_iq(i, q, port)    I/Q samples
 //     on_frame(s, port)    frames, as a Lua string of bytes
 //     on_tick(dt)          once per pass (dt: seconds), also without input
+//  or, ten times faster for DSP, once per pass with the whole block (arrays from 1):
+//     on_reals(x, port)    x[1..n] real samples
+//     on_iqs(i, q, port)   i[1..n], q[1..n]
+//     on_bits(b, port)     b[1..n] symbols
 //  and gives its results with
 //     emit(s)              a frame (string, or a table of byte values) -> "frames"
 //     out_real(x) / out_bit(b) / out_iq(i, q)  -> "real" / "bits" / "iq"
+//     out_reals(t) / out_bits(t) / out_iqs(i, q)  a whole array at once
+//     position(id, lat, lon [, label [, info]])  a point on the satellite map
 //     show(name, value)    a line of the block's table (kept, updated by name)
 //     log(...) / print(...) a line of the block's log
 //  plus rate(port), hex(s), P[1..4] (the block's numbers), ARG (its text).
@@ -34,6 +40,7 @@
 class ScriptBlock : public Block {
     lua_State* L = nullptr;
     int fnBit = LUA_NOREF, fnReal = LUA_NOREF, fnIq = LUA_NOREF, fnFrame = LUA_NOREF, fnTick = LUA_NOREF;
+    int fnBits = LUA_NOREF, fnReals = LUA_NOREF, fnIqs = LUA_NOREF;   // the array versions
     std::string err;                                // the last error (the script stops until the code changes or Restart)
     int loadedVersion = -1;
     std::string loadedCode;
@@ -85,6 +92,151 @@ class ScriptBlock : public Block {
     static int l_outReal(lua_State* l) { self(l)->out[1].re.push_back((float)luaL_checknumber(l, 1)); return 0; }
     static int l_outBit(lua_State* l) { self(l)->out[2].sym.push_back((uint8_t)luaL_checkinteger(l, 1)); return 0; }
     static int l_outIq(lua_State* l) { self(l)->out[3].iq.emplace_back((float)luaL_checknumber(l, 1), (float)luaL_checknumber(l, 2)); return 0; }
+    // the array versions: out_reals(t), out_bits(t), out_iqs(i, q)
+    static int l_outReals(lua_State* l) {
+        luaL_checktype(l, 1, LUA_TTABLE);
+        auto& v = self(l)->out[1].re;
+        const lua_Integer n = luaL_len(l, 1);
+        v.reserve(v.size() + (size_t)n);
+        for (lua_Integer k = 1; k <= n; k++) { lua_rawgeti(l, 1, k); v.push_back((float)lua_tonumber(l, -1)); lua_pop(l, 1); }
+        return 0;
+    }
+    static int l_outBits(lua_State* l) {
+        luaL_checktype(l, 1, LUA_TTABLE);
+        auto& v = self(l)->out[2].sym;
+        const lua_Integer n = luaL_len(l, 1);
+        for (lua_Integer k = 1; k <= n; k++) { lua_rawgeti(l, 1, k); v.push_back((uint8_t)lua_tointeger(l, -1)); lua_pop(l, 1); }
+        return 0;
+    }
+    static int l_outIqs(lua_State* l) {
+        luaL_checktype(l, 1, LUA_TTABLE); luaL_checktype(l, 2, LUA_TTABLE);
+        auto& v = self(l)->out[3].iq;
+        const lua_Integer n = std::min(luaL_len(l, 1), luaL_len(l, 2));
+        v.reserve(v.size() + (size_t)n);
+        for (lua_Integer k = 1; k <= n; k++) {
+            lua_rawgeti(l, 1, k); lua_rawgeti(l, 2, k);
+            v.emplace_back((float)lua_tonumber(l, -2), (float)lua_tonumber(l, -1));
+            lua_pop(l, 2);
+        }
+        return 0;
+    }
+    // ---- dsp.*: the heavy loops in C, on whole arrays (on_reals / on_iqs) ----
+    static std::vector<double> arr(lua_State* l, int i) {
+        luaL_checktype(l, i, LUA_TTABLE);
+        const lua_Integer n = luaL_len(l, i);
+        std::vector<double> v((size_t)n);
+        for (lua_Integer k = 1; k <= n; k++) { lua_rawgeti(l, i, k); v[(size_t)k - 1] = lua_tonumber(l, -1); lua_pop(l, 1); }
+        return v;
+    }
+    static void pushArr(lua_State* l, const std::vector<double>& v) {
+        lua_createtable(l, (int)v.size(), 0);
+        for (size_t k = 0; k < v.size(); k++) { lua_pushnumber(l, v[k]); lua_rawseti(l, -2, (lua_Integer)k + 1); }
+    }
+    // the state table's array field `f` (history kept between passes)
+    static std::vector<double> stateArr(lua_State* l, int st, const char* f) {
+        std::vector<double> v;
+        if (lua_type(l, st) != LUA_TTABLE) return v;
+        lua_getfield(l, st, f);
+        if (lua_istable(l, -1)) { const lua_Integer n = luaL_len(l, -1); for (lua_Integer k = 1; k <= n; k++) { lua_rawgeti(l, -1, k); v.push_back(lua_tonumber(l, -1)); lua_pop(l, 1); } }
+        lua_pop(l, 1);
+        return v;
+    }
+    static void setStateArr(lua_State* l, int st, const char* f, const std::vector<double>& v) {
+        if (lua_type(l, st) != LUA_TTABLE) return;
+        pushArr(l, v); lua_setfield(l, st, f);
+    }
+    static double stateNum(lua_State* l, int st, const char* f, double def) {
+        if (lua_type(l, st) != LUA_TTABLE) return def;
+        lua_getfield(l, st, f); const double v = lua_isnumber(l, -1) ? lua_tonumber(l, -1) : def; lua_pop(l, 1); return v;
+    }
+    static void setStateNum(lua_State* l, int st, const char* f, double v) { if (lua_type(l, st) != LUA_TTABLE) return; lua_pushnumber(l, v); lua_setfield(l, st, f); }
+    // y = dsp.fir(taps, x [, state])      FIR filter (state keeps the history between passes)
+    static int l_dspFir(lua_State* l) {
+        const auto h = arr(l, 1), x = arr(l, 2);
+        auto hist = stateArr(l, 3, "h");
+        const size_t T = h.size();
+        if (T == 0) { pushArr(l, x); return 1; }
+        if (hist.size() != T - 1) hist.assign(T - 1, 0.0);
+        std::vector<double> buf(hist); buf.insert(buf.end(), x.begin(), x.end());
+        std::vector<double> y(x.size());
+        for (size_t n = 0; n < x.size(); n++) { double a = 0; for (size_t k = 0; k < T; k++) a += h[k] * buf[n + T - 1 - k]; y[n] = a; }
+        setStateArr(l, 3, "h", std::vector<double>(buf.end() - (long)(T - 1), buf.end()));
+        pushArr(l, y);
+        return 1;
+    }
+    // i2, q2 = dsp.mix(i, q, hz, rate [, state])   shift by hz (state keeps the phase)
+    static int l_dspMix(lua_State* l) {
+        const auto i = arr(l, 1), q = arr(l, 2);
+        const double hz = luaL_checknumber(l, 3), rate = luaL_checknumber(l, 4);
+        double ph = stateNum(l, 5, "ph", 0.0);
+        const double st = 2.0 * PI_D * hz / rate;
+        const size_t n = std::min(i.size(), q.size());
+        std::vector<double> a(n), b(n);
+        for (size_t k = 0; k < n; k++) { const double c = std::cos(ph), s = std::sin(ph); a[k] = i[k] * c - q[k] * s; b[k] = i[k] * s + q[k] * c; ph = std::fmod(ph + st, 2.0 * PI_D); }
+        setStateNum(l, 5, "ph", ph);
+        pushArr(l, a); pushArr(l, b);
+        return 2;
+    }
+    // f = dsp.fm(i, q [, state])   instantaneous frequency (radians per sample)
+    static int l_dspFm(lua_State* l) {
+        const auto i = arr(l, 1), q = arr(l, 2);
+        double pi = stateNum(l, 3, "i", 1.0), pq = stateNum(l, 3, "q", 0.0);
+        const size_t n = std::min(i.size(), q.size());
+        std::vector<double> f(n);
+        for (size_t k = 0; k < n; k++) { f[k] = std::atan2(q[k] * pi - i[k] * pq, i[k] * pi + q[k] * pq); pi = i[k]; pq = q[k]; }
+        setStateNum(l, 3, "i", pi); setStateNum(l, 3, "q", pq);
+        pushArr(l, f);
+        return 1;
+    }
+    // y = dsp.decimate(x, n [, state])   the mean of every n samples
+    static int l_dspDecim(lua_State* l) {
+        const auto x = arr(l, 1);
+        const int N = (int)std::max<lua_Integer>(1, luaL_checkinteger(l, 2));
+        double acc = stateNum(l, 3, "a", 0.0); int cnt = (int)stateNum(l, 3, "c", 0.0);
+        std::vector<double> y;
+        for (double v : x) { acc += v; if (++cnt == N) { y.push_back(acc / N); acc = 0; cnt = 0; } }
+        setStateNum(l, 3, "a", acc); setStateNum(l, 3, "c", cnt);
+        pushArr(l, y);
+        return 1;
+    }
+    // m = dsp.mag(i, q)   |i + jq|
+    static int l_dspMag(lua_State* l) {
+        const auto i = arr(l, 1), q = arr(l, 2);
+        std::vector<double> m(std::min(i.size(), q.size()));
+        for (size_t k = 0; k < m.size(); k++) m[k] = std::hypot(i[k], q[k]);
+        pushArr(l, m);
+        return 1;
+    }
+    // s, s2, lo, hi = dsp.stats(x)   sum, sum of squares, minimum, maximum
+    static int l_dspStats(lua_State* l) {
+        const auto x = arr(l, 1);
+        double s = 0, s2 = 0, lo = x.empty() ? 0 : x[0], hi = lo;
+        for (double v : x) { s += v; s2 += v * v; lo = std::min(lo, v); hi = std::max(hi, v); }
+        lua_pushnumber(l, s); lua_pushnumber(l, s2); lua_pushnumber(l, lo); lua_pushnumber(l, hi);
+        return 4;
+    }
+    // y = dsp.scale(x, k [, c])   k * x + c
+    static int l_dspScale(lua_State* l) {
+        auto x = arr(l, 1);
+        const double k = luaL_checknumber(l, 2), c = luaL_optnumber(l, 3, 0.0);
+        for (double& v : x) v = v * k + c;
+        pushArr(l, x);
+        return 1;
+    }
+
+    // position(id, lat, lon [, label [, info]]): to the map (as the Position to map block)
+    static int l_position(lua_State* l) {
+        PosReport r;
+        r.kind = PosKind::PIPE;
+        r.id = luaL_tolstring(l, 1, nullptr); lua_pop(l, 1);
+        r.lat = luaL_checknumber(l, 2); r.lon = luaL_checknumber(l, 3);
+        if (!lua_isnoneornil(l, 4)) { r.label = luaL_tolstring(l, 4, nullptr); lua_pop(l, 1); }
+        if (!lua_isnoneornil(l, 5)) { r.info = luaL_tolstring(l, 5, nullptr); lua_pop(l, 1); }
+        if (r.label.empty()) r.label = r.id;
+        if (const std::string* c = runningChain()) r.info += (r.info.empty() ? "" : "  ") + std::string("(") + *c + ")";
+        positionBus().report(r);
+        return 0;
+    }
     static int l_setLevels(lua_State* l) { self(l)->out[2].levels = (int)std::clamp<lua_Integer>(luaL_checkinteger(l, 1), 2, 256); return 0; }
     static int l_show(lua_State* l) {
         ScriptBlock* b = self(l);
@@ -162,6 +314,7 @@ class ScriptBlock : public Block {
         if (L) lua_close(L);
         L = nullptr;
         fnBit = fnReal = fnIq = fnFrame = fnTick = LUA_NOREF;
+        fnBits = fnReals = fnIqs = LUA_NOREF;
         memUsed = 0;
     }
     int ref(const char* name) {
@@ -188,8 +341,13 @@ class ScriptBlock : public Block {
                                 {"set_levels", l_setLevels}, {"show", l_show}, {"log", l_log}, {"print", l_log},
                                 {"clear_log", l_clearLog}, {"rate", l_rate}, {"hex", l_hex},
                                 {"aes_ctr", l_aesCtr}, {"aes_ecb_encrypt", l_aesEcbEnc}, {"aes_ecb_decrypt", l_aesEcbDec},
-                                {"sha256", l_sha256}, {"hmac_sha256", l_hmac}};
+                                {"sha256", l_sha256}, {"hmac_sha256", l_hmac},
+                                {"out_reals", l_outReals}, {"out_bits", l_outBits}, {"out_iqs", l_outIqs}, {"position", l_position}};
         for (const auto& f : fns) { lua_pushcfunction(L, f.func); lua_setglobal(L, f.name); }
+        const luaL_Reg dsp[] = {{"fir", l_dspFir}, {"mix", l_dspMix}, {"fm", l_dspFm}, {"decimate", l_dspDecim}, {"mag", l_dspMag},
+                                {"stats", l_dspStats}, {"scale", l_dspScale}, {nullptr, nullptr}};
+        luaL_newlib(L, dsp);
+        lua_setglobal(L, "dsp");
         lua_createtable(L, 4, 0);
         for (int i = 1; i <= 4; i++) { lua_pushnumber(L, num("p" + std::to_string(i))); lua_rawseti(L, -2, i); }
         lua_setglobal(L, "P");
@@ -203,6 +361,7 @@ class ScriptBlock : public Block {
             return;
         }
         fnBit = ref("on_bit"); fnReal = ref("on_real"); fnIq = ref("on_iq"); fnFrame = ref("on_frame"); fnTick = ref("on_tick");
+        fnBits = ref("on_bits"); fnReals = ref("on_reals"); fnIqs = ref("on_iqs");
     }
     // calls a function whose arguments are on the stack; false on an error (kept in err)
     bool call(int nargs) {
@@ -356,6 +515,36 @@ public:
             const Stream* s = in[k];
             if (!s) continue;
             const lua_Integer port = (lua_Integer)k + 1;
+            // the array versions: one call for the whole pass
+            if (s->type == PT::Real && fnReals != LUA_NOREF && !s->re.empty()) {
+                lua_rawgeti(L, LUA_REGISTRYINDEX, fnReals);
+                lua_createtable(L, (int)s->re.size(), 0);
+                for (size_t i = 0; i < s->re.size(); i++) { lua_pushnumber(L, s->re[i]); lua_rawseti(L, -2, (lua_Integer)i + 1); }
+                lua_pushinteger(L, port);
+                calls++;
+                if (!call(2)) return;
+                continue;
+            }
+            if (s->type == PT::IQ && fnIqs != LUA_NOREF && !s->iq.empty()) {
+                lua_rawgeti(L, LUA_REGISTRYINDEX, fnIqs);
+                lua_createtable(L, (int)s->iq.size(), 0);
+                for (size_t i = 0; i < s->iq.size(); i++) { lua_pushnumber(L, s->iq[i].real()); lua_rawseti(L, -2, (lua_Integer)i + 1); }
+                lua_createtable(L, (int)s->iq.size(), 0);
+                for (size_t i = 0; i < s->iq.size(); i++) { lua_pushnumber(L, s->iq[i].imag()); lua_rawseti(L, -2, (lua_Integer)i + 1); }
+                lua_pushinteger(L, port);
+                calls++;
+                if (!call(3)) return;
+                continue;
+            }
+            if (s->type == PT::Sym && fnBits != LUA_NOREF && !s->sym.empty()) {
+                lua_rawgeti(L, LUA_REGISTRYINDEX, fnBits);
+                lua_createtable(L, (int)s->sym.size(), 0);
+                for (size_t i = 0; i < s->sym.size(); i++) { lua_pushinteger(L, s->sym[i]); lua_rawseti(L, -2, (lua_Integer)i + 1); }
+                lua_pushinteger(L, port);
+                calls++;
+                if (!call(2)) return;
+                continue;
+            }
             switch (s->type) {
             case PT::Sym:
                 if (fnBit == LUA_NOREF) break;

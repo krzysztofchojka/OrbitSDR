@@ -20,7 +20,8 @@
     {"id": 15, "type": "msumr", "x": 710, "y": 420, "params": {"apid": 64}},
     {"id": 16, "type": "msumr", "x": 710, "y": 530, "params": {"apid": 65}},
     {"id": 17, "type": "image", "x": 940, "y": 420},
-    {"id": 18, "type": "image", "x": 1420, "y": 420}
+    {"id": 18, "type": "image", "x": 1420, "y": 420},
+    {"id": 19, "type": "tune", "x": 40, "y": 790, "params": {"f": 137.9, "w": 140000, "when": 1, "dop": 1}}
   ],
   "links": [
     {"from": 1, "out": 0, "to": 2, "in": 0},

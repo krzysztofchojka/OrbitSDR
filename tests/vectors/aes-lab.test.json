@@ -1,0 +1,16 @@
+{
+  "name": "AES encrypt / decrypt (lab preset)",
+  "chain": "../../assets/pipelines/30-lab-aes-encrypt-decrypt.json",
+  "seconds": 8,
+  "expect": [
+    {
+      "block": 7,
+      "contains": "MEET AT 0900",
+      "min_matches": 3
+    },
+    {
+      "block": 5,
+      "not_contains": "MEET AT"
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "name": "Golay (24,12) corrects bit errors",
+  "chain": "chains/fec-golay24.json",
+  "seconds": 8,
+  "expect": [
+    {
+      "block": 7,
+      "contains": "(0 errors in",
+      "min_matches": 3
+    }
+  ]
+}

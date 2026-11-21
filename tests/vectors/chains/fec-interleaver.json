@@ -1,0 +1,92 @@
+{
+ "name": "interleave",
+ "nodes": [
+  {
+   "id": 1,
+   "type": "input",
+   "x": 0,
+   "y": 0,
+   "params": {}
+  },
+  {
+   "id": 2,
+   "type": "bitsrc",
+   "x": 0,
+   "y": 60,
+   "params": {
+    "rate": 9600,
+    "k": 1
+   }
+  },
+  {
+   "id": 3,
+   "type": "interleave",
+   "x": 230,
+   "y": 60,
+   "params": {
+    "mode": 1,
+    "rows": 7,
+    "cols": 13
+   }
+  },
+  {
+   "id": 4,
+   "type": "interleave",
+   "x": 460,
+   "y": 60,
+   "params": {
+    "mode": 0,
+    "rows": 7,
+    "cols": 13
+   }
+  },
+  {
+   "id": 5,
+   "type": "ber",
+   "x": 690,
+   "y": 60,
+   "params": {
+    "every": 1
+   }
+  },
+  {
+   "id": 6,
+   "type": "text",
+   "x": 920,
+   "y": 60,
+   "params": {}
+  }
+ ],
+ "links": [
+  {
+   "from": 2,
+   "out": 0,
+   "to": 3,
+   "in": 0
+  },
+  {
+   "from": 3,
+   "out": 0,
+   "to": 4,
+   "in": 0
+  },
+  {
+   "from": 2,
+   "out": 0,
+   "to": 5,
+   "in": 0
+  },
+  {
+   "from": 4,
+   "out": 0,
+   "to": 5,
+   "in": 1
+  },
+  {
+   "from": 5,
+   "out": 0,
+   "to": 6,
+   "in": 0
+  }
+ ]
+}

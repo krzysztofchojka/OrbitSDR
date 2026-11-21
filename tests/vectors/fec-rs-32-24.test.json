@@ -1,0 +1,12 @@
+{
+  "name": "Reed-Solomon (32,24) shortened, conventional: corrects byte errors",
+  "chain": "chains/fec-rs-32-24.json",
+  "seconds": 6,
+  "expect": [
+    {
+      "block": 7,
+      "contains": "0123456789ABCDEFGHIJKLMN",
+      "min_matches": 80
+    }
+  ]
+}

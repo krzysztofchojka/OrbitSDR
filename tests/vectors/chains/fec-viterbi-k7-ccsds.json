@@ -1,0 +1,138 @@
+{
+ "name": "Viterbi K=7 1/2 CCSDS (0x4F 0x6D) through noise",
+ "nodes": [
+  {
+   "id": 1,
+   "type": "input",
+   "x": 0,
+   "y": 0,
+   "params": {}
+  },
+  {
+   "id": 2,
+   "type": "bitsrc",
+   "x": 0,
+   "y": 60,
+   "params": {
+    "rate": 9600,
+    "k": 0
+   }
+  },
+  {
+   "id": 3,
+   "type": "convenc2",
+   "x": 230,
+   "y": 60,
+   "params": {
+    "k": 7,
+    "polys": "0x4F, 0x6D",
+    "order": 0,
+    "punct": ""
+   }
+  },
+  {
+   "id": 4,
+   "type": "levels",
+   "x": 460,
+   "y": 60,
+   "params": {
+    "k": 1
+   }
+  },
+  {
+   "id": 5,
+   "type": "noisereal",
+   "x": 690,
+   "y": 60,
+   "params": {
+    "rate": 19200,
+    "a": 0.45
+   }
+  },
+  {
+   "id": 6,
+   "type": "add",
+   "x": 920,
+   "y": 60,
+   "params": {}
+  },
+  {
+   "id": 7,
+   "type": "viterbi2",
+   "x": 0,
+   "y": 220,
+   "params": {
+    "k": 7,
+    "polys": "0x4F, 0x6D",
+    "order": 0,
+    "punct": ""
+   }
+  },
+  {
+   "id": 8,
+   "type": "ber",
+   "x": 230,
+   "y": 220,
+   "params": {
+    "every": 1
+   }
+  },
+  {
+   "id": 9,
+   "type": "text",
+   "x": 460,
+   "y": 220,
+   "params": {}
+  }
+ ],
+ "links": [
+  {
+   "from": 2,
+   "out": 0,
+   "to": 3,
+   "in": 0
+  },
+  {
+   "from": 3,
+   "out": 0,
+   "to": 4,
+   "in": 0
+  },
+  {
+   "from": 4,
+   "out": 0,
+   "to": 6,
+   "in": 0
+  },
+  {
+   "from": 5,
+   "out": 0,
+   "to": 6,
+   "in": 1
+  },
+  {
+   "from": 6,
+   "out": 0,
+   "to": 7,
+   "in": 0
+  },
+  {
+   "from": 2,
+   "out": 0,
+   "to": 8,
+   "in": 0
+  },
+  {
+   "from": 7,
+   "out": 0,
+   "to": 8,
+   "in": 1
+  },
+  {
+   "from": 8,
+   "out": 0,
+   "to": 9,
+   "in": 0
+  }
+ ]
+}

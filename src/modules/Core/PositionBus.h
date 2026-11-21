@@ -22,7 +22,7 @@
 #include <atomic>
 #include <chrono>
 
-enum class PosKind { AIS = 0, APRS = 1, ACARS = 2, ADSB = 3, HF = 4, TETRA = 5, MESH = 6, Count = 7 };
+enum class PosKind { AIS = 0, APRS = 1, ACARS = 2, ADSB = 3, HF = 4, TETRA = 5, MESH = 6, PIPE = 7, Count = 8 };
 
 inline const char* posKindName(PosKind k) {
     switch (k) {
@@ -33,6 +33,7 @@ inline const char* posKindName(PosKind k) {
     case PosKind::HF: return "HF";   // FT8 / FT4 / WSPR stations (grid locator)
     case PosKind::TETRA: return "TETRA";   // LIP position reports of TETRA radios
     case PosKind::MESH: return "Mesh";     // Meshtastic nodes
+    case PosKind::PIPE: return "Pipeline"; // a pipeline's "Position to map" block / Script
     default: return "?";
     }
 }

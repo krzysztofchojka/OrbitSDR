@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Pipeline.h"
+#include "TextEdit.h"
 #include <SFML/Graphics.hpp>
 #include <functional>
 #include <string>
@@ -23,8 +24,9 @@
 //           and type. Choices: click (right-click: back). Del: remove the
 //           selected block. Drag the empty canvas to move around.
 //
-//  Every change is saved (pipelines.json in the settings folder) a
-//  moment later.
+//  Saving: Save (Ctrl+S) keeps a chain in pipelines.json (the settings
+//  folder). Unsaved work is not lost: every change goes, a moment later,
+//  into the one Sandbox (the last work, Chains menu).
 // =====================================================================
 
 namespace pl {
@@ -46,14 +48,23 @@ class PipelineEditor {
     double dragValue = 0.0;
     bool dragMoved = false;
 
-    // typing into a parameter or the chain's name
+    // typing into a parameter or the chain's name (te: the text, its caret and selection)
     int editNode = -1, editParam = -1;
     bool editName = false;
-    std::string editBuf;
+    TextEdit te;
+    sf::FloatRect editBox;            // where the text being typed is drawn (canvas coordinates for a parameter)
+    bool editInCanvas = false;
+    bool selDrag = false;             // selecting with the mouse in the text being typed
+    sf::Clock caretClock;
+    enum class NameMode { Rename, SaveAs } nameMode = NameMode::Rename;
 
     // menus
     int menu = 0;                     // 1 chains, 2 presets
     std::vector<std::pair<sf::FloatRect, int>> menuHits;
+    std::vector<std::pair<sf::FloatRect, int>> menuDelHits;   // the chains menu: each saved chain's "x"
+    sf::Clock dblClock;
+    int menuScroll = 0;               // a long menu: the first entry shown
+    std::string sandboxLabel;         // the chains menu's Sandbox entry ("": none)
     std::vector<std::pair<sf::FloatRect, std::string>> paletteHits;
     struct Btn { sf::FloatRect r; std::string id; };
     std::vector<Btn> toolHits;
@@ -62,7 +73,8 @@ class PipelineEditor {
     float zoom = 1.0f;
     sf::Vector2f mouseC;
     // the palette: search, folded categories, scroll
-    std::string search;
+    std::string search;               // = searchEd.s
+    TextEdit searchEd;
     bool searchFocus = false;
     int searchSel = 0;            // the highlighted match (arrow keys, Enter adds it)
     std::string tipType;          // the palette block under the mouse (its keywords are shown beside it)
@@ -82,8 +94,13 @@ class PipelineEditor {
     int hoverNode = -1, hoverIdx = -1;
     sf::Clock hoverClock, canvasScrollClock;
 
-    // saving
-    bool dirty = false;
+    // Saving. A chain goes into pipelines.json only when Save is pressed. Every change goes, a
+    // moment later, into the ONE sandbox (pipeline_sandbox.json): the last work, whichever tab
+    // it was in, so nothing is lost and the saved list holds only what was meant to be kept.
+    std::string savedAs;              // its entry in pipelines.json ("": never saved)
+    bool modified = false;            // changed since it was saved / opened
+    bool dirty = false;               // a change not yet in the sandbox
+    int pendingDel = -1;              // the chains menu: an entry whose "x" was clicked once (click again: deleted)
     sf::Clock dirtyClock, msgClock;
     std::string msg;
     bool initialised = false;
@@ -151,7 +168,7 @@ class PipelineEditor {
         return widths[k] = t.getGlobalBounds().size.x * 0.5f;
     }
 
-    void markDirty() { dirty = true; dirtyClock.restart(); }
+    void markDirty() { dirty = true; modified = true; dirtyClock.restart(); }
     void say(const std::string& m) { msg = m; msgClock.restart(); }
 
     // ---------------- store ----------------
@@ -162,29 +179,84 @@ class PipelineEditor {
         initialised = true;
         auto& st = store();
         if (!st.loaded && hooks().storePath) st.load(hooks().storePath());
-        if (st.items.empty() && !presets().empty()) {
-            orbit::JsonValue v;
-            if (orbit::parseJson(presets()[0].json, v)) {
-                Pipeline tmp;
-                std::string err;
-                tmp.fromJson(v, err);
-                tmp.name = "My first chain";
-                st.put(tmp.name, tmp.toJson());
-                st.save();
-            }
-        }
-        // a pipeline not edited yet (only the input) takes the first saved one
-        bool fresh;
-        { std::lock_guard<std::mutex> l(pipe.mtx); fresh = pipe.nodes.size() <= 1 && pipe.name == "Untitled"; }
-        if (fresh && !st.items.empty()) loadNamed(st.items[0].name);
     }
 
-    void saveNow() {
-        std::string name, json;
-        { std::lock_guard<std::mutex> l(pipe.mtx); name = pipe.name; json = pipe.toJson(); }
-        store().put(name, json);
-        if (store().save()) dirty = false;
-        else say("Could not write " + store().path);
+    // ---- the sandbox: the last work, one for all tabs ----
+public:
+    static constexpr const char* SANDBOX_KEY = "\x01sandbox";   // a tab that holds it (the tabs saved at exit)
+    static std::string sandboxPath() {
+        if (!hooks().storePath) return "";
+        return (std::filesystem::path(hooks().storePath()).parent_path() / "pipeline_sandbox.json").string();
+    }
+    // the editor whose work is in the sandbox now (UI thread)
+    static PipelineEditor*& sandboxOwner() { static PipelineEditor* p = nullptr; return p; }
+    struct Sandbox { bool ok = false; std::string savedAs, name, json; };
+    static Sandbox readSandbox() {
+        Sandbox s;
+        const std::string p = sandboxPath();
+        if (p.empty()) return s;
+        std::ifstream f(p, std::ios::binary);
+        if (!f) return s;
+        std::stringstream ss; ss << f.rdbuf();
+        orbit::JsonValue v;
+        if (!orbit::parseJson(ss.str(), v)) return s;
+        const orbit::JsonValue* c = v.get("chain");
+        if (!c) return s;
+        Pipeline tmp;
+        std::string err;
+        if (!tmp.fromJson(*c, err)) return s;
+        s.ok = true; s.savedAs = v.getString("savedAs", ""); s.name = tmp.name; s.json = tmp.toJson();
+        return s;
+    }
+private:
+    void writeSandbox() {
+        dirty = false;
+        const std::string p = sandboxPath();
+        if (p.empty()) return;
+        std::string json;
+        { std::lock_guard<std::mutex> l(pipe.mtx); json = pipe.toJson(); }
+        const std::string tmp = p + ".tmp";
+        {
+            std::ofstream f(tmp, std::ios::binary);
+            if (!f) { say("Could not write " + p); return; }
+            f << "{\n  \"orbitsdr_sandbox\": 1,\n  \"savedAs\": " << jsonStr(savedAs) << ",\n  \"chain\": " << json << "\n}\n";
+        }
+        std::remove(p.c_str());
+        if (std::rename(tmp.c_str(), p.c_str()) != 0) { say("Could not write " + p); return; }
+        sandboxOwner() = this;
+    }
+    // Before this tab shows another chain: unsaved changes go to the sandbox (they are the last work)
+    void keepWork() {
+        if (!modified) return;
+        if (dirty || sandboxOwner() != this) {
+            writeSandbox();
+            say("Unsaved changes kept in the Sandbox (Chains menu)");
+        }
+    }
+    // Into pipelines.json under `n`; this tab is that chain from now on
+    bool storeAs(const std::string& n) {
+        std::string json;
+        { std::lock_guard<std::mutex> l(pipe.mtx); pipe.name = n; json = pipe.toJson(); }
+        store().put(n, json);
+        if (!store().save()) { say("Could not write " + store().path); return false; }
+        savedAs = n;
+        modified = false;
+        if (dirty) writeSandbox();   // (the sandbox follows the name)
+        say("Saved \"" + n + "\"");
+        return true;
+    }
+    void startName(NameMode m) {
+        nameMode = m;
+        editName = true; editNode = -1;
+        std::string n = currentName();
+        if (m == NameMode::SaveAs && !savedAs.empty()) n = store().uniqueName(n + " copy");
+        te.start(n, true, false);
+        caretClock.restart();
+    }
+    // Save: into its entry; a chain never saved asks for a name first
+    void saveChain() {
+        if (savedAs.empty()) { startName(NameMode::SaveAs); say("Name it and press Enter to save"); return; }
+        storeAs(savedAs);
     }
 
     bool loadJson(const std::string& json, const std::string& name) {
@@ -201,16 +273,47 @@ class PipelineEditor {
     void loadNamed(const std::string& name) {
         const int i = store().indexOf(name);
         if (i < 0) return;
-        if (name != currentName() && chainInUse && chainInUse(name)) { say("\"" + name + "\" is open in another tab"); return; }
-        if (dirty) saveNow();
-        if (!loadJson(store().items[i].json, name)) say("\"" + name + "\" could not be read");
+        if (name != savedAs && chainInUse && chainInUse(name)) { say("\"" + name + "\" is open in another tab"); return; }
+        keepWork();
+        if (!loadJson(store().items[i].json, name)) { say("\"" + name + "\" could not be read"); return; }
+        savedAs = name; modified = false; dirty = false;
+    }
+    bool loadSandbox() {
+        PipelineEditor* o = sandboxOwner();
+        if (o && o != this && o->modified) { say("The Sandbox is the work open in another tab"); return false; }
+        const Sandbox sb = readSandbox();
+        if (!sb.ok) { say("The Sandbox is empty"); return false; }
+        if (sandboxOwner() != this) keepWork();
+        if (!loadJson(sb.json, sb.name)) { say("The Sandbox could not be read"); return false; }
+        savedAs = store().indexOf(sb.savedAs) >= 0 ? sb.savedAs : "";
+        modified = true; dirty = false;
+        sandboxOwner() = this;
+        say(savedAs.empty() ? "Sandbox: not saved yet (Save to keep it)" : "Sandbox: \"" + savedAs + "\" with unsaved changes");
+        return true;
+    }
+    void deleteSaved(const std::string& n) {
+        store().erase(n);
+        store().save();
+        if (n == savedAs) { savedAs.clear(); markDirty(); }   // still open here, unsaved now
+        say("Deleted \"" + n + "\" from the saved chains");
     }
 
     std::string currentName() { std::lock_guard<std::mutex> l(pipe.mtx); return pipe.name; }
 
     void toolbarAction(const std::string& id) {
         auto& st = store();
-        if (id == "chains") { menu = menu == 1 ? 0 : 1; return; }
+        if (id == "chains") {
+            menu = menu == 1 ? 0 : 1; pendingDel = -1; menuScroll = 0;
+            if (menu == 1) {
+                // the sandbox: shown unless it is this tab's own unsaved work right now
+                const Sandbox sb = readSandbox();
+                sandboxLabel.clear();
+                if (sb.ok && !(sandboxOwner() == this && modified))
+                    sandboxLabel = "Sandbox: " + sb.name + (sb.savedAs.empty() ? "  (last work, not saved)" : "  (last work, unsaved changes)");
+            }
+            return;
+        }
+        if (id == "presets") menuScroll = 0;
         if (id == "help") { showHelp = !showHelp; return; }
         if (id == "presets") {
             menu = menu == 2 ? 0 : 2;
@@ -222,38 +325,22 @@ class PipelineEditor {
         }
         menu = 0;
         if (id == "new") {
-            if (dirty) saveNow();
-            const std::string n = st.uniqueName("New chain");
-            { std::lock_guard<std::mutex> l(pipe.mtx); pipe.clear(); pipe.name = n; }
+            keepWork();
+            { std::lock_guard<std::mutex> l(pipe.mtx); pipe.clear(); pipe.name = "Untitled"; }
+            savedAs.clear(); modified = false; dirty = false;
             selected = -1; pan = {0, 0};
-            saveNow();
-            say("New chain \"" + n + "\"");
-        } else if (id == "dup") {
-            saveNow();
-            const std::string n = st.uniqueName(currentName() + " copy");
-            { std::lock_guard<std::mutex> l(pipe.mtx); pipe.name = n; }
-            saveNow();
-            say("Copied as \"" + n + "\"");
+            say("New chain (not saved: Save or " PL_MOD "+S keeps it)");
+        } else if (id == "save") {
+            saveChain();
+        } else if (id == "saveas") {
+            startName(NameMode::SaveAs);
         } else if (id == "rename") {
-            editName = true; editNode = -1; editBuf = currentName();
+            startName(NameMode::Rename);
         } else if (id == "delete") {
-            const std::string n = currentName();
-            st.erase(n);
-            int next = -1;
-            for (size_t k = 0; k < st.items.size() && next < 0; k++) if (!chainInUse || !chainInUse(st.items[k].name)) next = (int)k;
-            if (next < 0) {
-                const std::string nn = st.uniqueName("New chain");
-                { std::lock_guard<std::mutex> l(pipe.mtx); pipe.clear(); pipe.name = nn; }
-                saveNow();
-            } else {
-                loadJson(st.items[next].json, st.items[next].name);
-                st.save();
-            }
-            dirty = false;
-            say("Deleted \"" + n + "\"");
+            if (savedAs.empty()) { say("This chain is not saved (nothing to delete); New starts another"); return; }
+            deleteSaved(savedAs);
         } else if (id == "export") {
             if (!hooks().saveJsonDialog) return;
-            saveNow();
             const std::string n = currentName();
             const std::string path = hooks().saveJsonDialog(n);
             if (path.empty()) return;
@@ -264,12 +351,11 @@ class PipelineEditor {
             else say("Could not write " + path);
         } else if (id == "exportall") {
             if (!hooks().saveJsonDialog) return;
-            saveNow();
             const std::string path = hooks().saveJsonDialog("OrbitSDR pipelines");
             if (path.empty()) return;
             std::ifstream in(st.path, std::ios::binary);
             std::ofstream f(path, std::ios::binary);
-            if (in && f && (f << in.rdbuf())) say(std::to_string(st.items.size()) + " chains exported to " + path);
+            if (in && f && (f << in.rdbuf())) say(std::to_string(st.items.size()) + " saved chains exported to " + path);
             else say("Could not write " + path);
         } else if (id == "import") {
             if (!hooks().openJsonDialog) return;
@@ -283,9 +369,10 @@ class PipelineEditor {
             const int n = st.importValue(v, true);
             if (n <= 0) { say("No pipeline in " + path); return; }
             st.save();
-            if (dirty) saveNow();
+            keepWork();
             loadJson(st.items[before].json, st.items[before].name);
-            say("Imported " + std::to_string(n) + (n == 1 ? " chain" : " chains"));
+            savedAs = st.items[before].name; modified = false; dirty = false;
+            say("Imported " + std::to_string(n) + (n == 1 ? " chain" : " chains") + " (saved)");
         }
     }
 
@@ -306,20 +393,49 @@ class PipelineEditor {
     }
 
     void applyEdit() {
+        selDrag = false;
         if (editName) {
-            std::string n = editBuf;
-            while (!n.empty() && n.back() == ' ') n.pop_back();
-            const std::string old = currentName();
-            if (!n.empty() && n != old) {
-                if (store().indexOf(n) >= 0) say("\"" + n + "\" exists already");
-                else {
-                    store().erase(old);
-                    { std::lock_guard<std::mutex> l(pipe.mtx); pipe.name = n; }
-                    saveNow();
-                    say("Renamed to \"" + n + "\"");
-                }
-            }
             editName = false;
+            std::string n = te.s;
+            while (!n.empty() && n.back() == ' ') n.pop_back();
+            while (!n.empty() && n.front() == ' ') n.erase(0, 1);
+            if (n.empty()) return;
+            if (nameMode == NameMode::SaveAs) {
+                if (n != savedAs && store().indexOf(n) >= 0) {
+                    if (chainInUse && chainInUse(n)) { say("\"" + n + "\" is open in another tab: choose another name"); return; }
+                    say("\"" + n + "\" exists already: choose another name (or Delete it first)");
+                    startName(NameMode::SaveAs);
+                    te.start(n, true, false);
+                    return;
+                }
+                storeAs(n);
+                return;
+            }
+            const std::string old = currentName();
+            if (n == old) return;
+            if (savedAs.empty()) {   // not saved: only its name
+                { std::lock_guard<std::mutex> l(pipe.mtx); pipe.name = n; }
+                markDirty();
+                say("Renamed to \"" + n + "\" (not saved)");
+                return;
+            }
+            if (store().indexOf(n) >= 0) { say("\"" + n + "\" exists already"); return; }
+            // the saved entry is renamed as it was saved (unsaved changes stay unsaved)
+            const int i = store().indexOf(savedAs);
+            if (i >= 0) {
+                orbit::JsonValue v;
+                Pipeline tmp;
+                std::string err;
+                std::string json = store().items[i].json;
+                if (orbit::parseJson(json, v) && tmp.fromJson(v, err)) { tmp.name = n; json = tmp.toJson(); }
+                store().erase(savedAs);
+                store().put(n, json);
+                store().save();
+            }
+            savedAs = n;
+            { std::lock_guard<std::mutex> l(pipe.mtx); pipe.name = n; }
+            if (modified) markDirty();
+            say("Renamed to \"" + n + "\"");
             return;
         }
         if (editNode < 0) return;
@@ -327,14 +443,17 @@ class PipelineEditor {
         if (Block* b = pipe.find(editNode)) {
             if (editParam >= 0 && editParam < (int)b->params.size()) {
                 Param& p = b->params[editParam];
-                if (p.kind == Param::Text) p.text = editBuf;
+                bool change = true;
+                if (p.kind == Param::Text) { change = p.text != te.s; p.text = te.s; }
                 else {
                     char* end = nullptr;
-                    const double v = std::strtod(editBuf.c_str(), &end);
-                    if (end != editBuf.c_str()) p.v = std::clamp(v, p.lo, p.hi);
+                    std::string t = te.s;
+                    std::replace(t.begin(), t.end(), ',', '.');   // "0,5" typed with a Polish keyboard habit
+                    const double v = std::strtod(t.c_str(), &end);
+                    if (end != t.c_str()) { const double nv = std::clamp(v, p.lo, p.hi); change = nv != p.v; p.v = nv; }
+                    else change = false;
                 }
-                b->paramVersion++;
-                markDirty();
+                if (change) { b->paramVersion++; markDirty(); }
             }
         }
         editNode = -1; editParam = -1;
@@ -403,6 +522,51 @@ class PipelineEditor {
         w.draw(c);
     }
 
+    // ---- the text being typed: drawn scrolled so the caret is always in view ----
+    float textW(const TextEdit& e, size_t i, size_t j, unsigned size) const {
+        if (j <= i) return 0.0f;
+        return measure(TextEdit::shown(e.s.substr(i, j - i)), size);
+    }
+    // where the visible part ends (the first character that does not fit)
+    size_t visibleEnd(const TextEdit& e, float W, unsigned size) const {
+        size_t k = e.vis0;
+        while (k < e.s.size() && textW(e, e.vis0, e.next(k), size) <= W) k = e.next(k);
+        return k;
+    }
+    // the caret position nearest to x (inside box)
+    size_t caretAt(const TextEdit& e, const sf::FloatRect& box, unsigned size, float x) const {
+        const float x0 = box.position.x + 4;
+        if (x <= x0) return e.vis0;
+        size_t k = e.vis0;
+        while (k < e.s.size()) {
+            const size_t n = e.next(k);
+            const float a = textW(e, e.vis0, k, size), b = textW(e, e.vis0, n, size);
+            if (x < x0 + (a + b) / 2) return k;
+            k = n;
+        }
+        return e.s.size();
+    }
+    void drawEdit(const Draw& d, TextEdit& e, const sf::FloatRect& box, unsigned size, sf::Color fg) {
+        d.rect(box, sf::Color(48, 42, 24), sf::Color(255, 170, 60));
+        const float W = box.size.x - 8;
+        if (e.vis0 > e.s.size()) e.vis0 = 0;
+        if (e.cur < e.vis0) e.vis0 = e.cur;
+        while (e.vis0 < e.cur && textW(e, e.vis0, e.cur, size) > W - 2) e.vis0 = e.next(e.vis0);
+        // the text got shorter: show more of its start again
+        while (e.vis0 > 0 && textW(e, e.prev(e.vis0), e.s.size(), size) <= W - 2) e.vis0 = e.prev(e.vis0);
+        const size_t end = visibleEnd(e, W, size);
+        const float x0 = box.position.x + 4, ty = box.position.y + (box.size.y - size - 4) / 2;
+        if (e.hasSel()) {
+            const size_t a = std::clamp(e.a(), e.vis0, end), b = std::clamp(e.b(), e.vis0, end);
+            if (b > a) d.rect(sf::FloatRect({x0 + textW(e, e.vis0, a, size), box.position.y + 2}, {textW(e, a, b, size), box.size.y - 4}), sf::Color(60, 95, 170));
+        }
+        d.text(TextEdit::shown(e.s.substr(e.vis0, end - e.vis0)), x0, ty, size, fg);
+        if (caretClock.getElapsedTime().asMilliseconds() % 1000 < 600) {
+            const float cx = x0 + textW(e, e.vis0, e.cur, size);
+            d.rect(sf::FloatRect({std::round(cx), box.position.y + 2}, {1.0f, box.size.y - 4}), sf::Color(255, 230, 150));
+        }
+    }
+
     void button(const Draw& d, const sf::FloatRect& r, const std::string& s, bool hot, bool active = false) const {
         d.rect(r, active ? sf::Color(120, 70, 10) : hot ? sf::Color(60, 64, 76) : sf::Color(40, 42, 50), sf::Color(80, 80, 92));
         d.text(s, r.position.x + (r.size.x - measure(s, 11)) / 2, r.position.y + (r.size.y - 14) / 2, 11, sf::Color(225, 225, 232));
@@ -410,30 +574,49 @@ class PipelineEditor {
 
 public:
     // put a query into the palette's search box (as if typed)
-    void findBlocks(const std::string& q) { search = q; searchFocus = !q.empty(); searchSel = 0; paletteScroll = 0; }
+    void findBlocks(const std::string& q) { searchEd.start(q, false, false); search = q; searchFocus = !q.empty(); searchSel = 0; paletteScroll = 0; }
     explicit PipelineEditor(Pipeline& p) : pipe(p) {}
     void setFont(const sf::Font* f) { font = f; }
     std::string title() { return currentName(); }
 
     // set by the workspaces: true when another tab has the chain `name` open
     std::function<bool(const std::string& name)> chainInUse;
-    // Opens the saved chain `name` (false: there is none)
+    ~PipelineEditor() { if (sandboxOwner() == this) sandboxOwner() = nullptr; }
+    // Opens the saved chain `name` (false: there is none); SANDBOX_KEY: the sandbox
     bool openChain(const std::string& name) {
         ensureStore();
+        if (name == SANDBOX_KEY) {
+            return loadSandbox();
+        }
         const int i = store().indexOf(name);
         if (i < 0) return false;
-        if (dirty) saveNow();
-        return loadJson(store().items[i].json, name);
+        keepWork();
+        if (!loadJson(store().items[i].json, name)) return false;
+        savedAs = name; modified = false; dirty = false;
+        return true;
     }
-    // A new empty chain (only the input), saved as base, base (2) ...
+    // A new empty chain (only the input), not saved until Save
     void newChain(const std::string& base) {
         ensureStore();
-        if (dirty) saveNow();
-        const std::string n = store().uniqueName(base);
-        { std::lock_guard<std::mutex> l(pipe.mtx); pipe.clear(); pipe.name = n; }
+        keepWork();
+        { std::lock_guard<std::mutex> l(pipe.mtx); pipe.clear(); pipe.name = base; }
+        savedAs.clear(); modified = false; dirty = false;
         selected = -1; pan = {0, 0};
-        saveNow();
     }
+    // The saved chain this tab is ("": not saved)
+    const std::string& savedName() const { return savedAs; }
+    bool isModified() const { return modified; }
+    // The tab row: the name, * while it has unsaved changes
+    std::string tabTitle() { return currentName() + (modified ? " *" : ""); }
+    // What reopens this tab next time: its saved chain, the sandbox, or "" (nothing to reopen)
+    std::string persistKey() const {
+        if (modified && sandboxOwner() == this) return SANDBOX_KEY;
+        return savedAs;
+    }
+    // A change still waiting for the sandbox is written now (exit)
+    void flush() { if (dirty) writeSandbox(); }
+    // The tab closes: its unsaved changes become the sandbox
+    void leaving() { keepWork(); }
     // The main Channel input takes this receiver ("RX2 ..." or just "RX2"; "" = none)
     void setSource(const std::string& rx) {
         {
@@ -452,7 +635,7 @@ public:
         }
         markDirty();
     }
-    void saveIfChanged() { if (dirty) saveNow(); }
+    void saveIfChanged() { flush(); }
 
     // Called when the tab is shown (loads the saved chains on first use)
     void open() { ensureStore(); }
@@ -559,47 +742,83 @@ public:
 
         // typing into the palette's search box
         if (searchFocus) {
-            if (const auto* te = ev.getIf<sf::Event::TextEntered>()) {
-                const char32_t c = te->unicode;
-                if (c == 8) { if (!search.empty()) search.pop_back(); }
-                else if (c == 27) { search.clear(); searchFocus = false; }
-                else if (c >= 32 && c < 127) search += (char)c;
-                paletteScroll = 0;
-                searchSel = 0;
+            if (const auto* tx = ev.getIf<sf::Event::TextEntered>()) {
+                searchEd.text(tx->unicode);
+                if (searchEd.s != search) { search = searchEd.s; paletteScroll = 0; searchSel = 0; }
                 return true;
             }
             if (const auto* kp = ev.getIf<sf::Event::KeyPressed>()) {
                 const auto items = paletteItems();
-                if (kp->code == sf::Keyboard::Key::Escape) { search.clear(); searchFocus = false; searchSel = 0; }
-                // arrows pick a match, Enter adds it
+                // arrows pick a match, Enter adds it; the rest edits the text
                 if (kp->code == sf::Keyboard::Key::Down) searchSel = std::min(searchSel + 1, std::max(0, (int)items.size() - 1));
-                if (kp->code == sf::Keyboard::Key::Up) searchSel = std::max(searchSel - 1, 0);
-                if (kp->code == sf::Keyboard::Key::Enter && !items.empty())
-                    addBlock(items[std::clamp(searchSel, 0, (int)items.size() - 1)].bi->type);
+                else if (kp->code == sf::Keyboard::Key::Up) searchSel = std::max(searchSel - 1, 0);
+                else if (kp->code == sf::Keyboard::Key::Enter) { if (!items.empty()) addBlock(items[std::clamp(searchSel, 0, (int)items.size() - 1)].bi->type); }
+                else if (searchEd.key(*kp) == TextEdit::Cancel) { searchEd.start("", false, false); searchFocus = false; searchSel = 0; }
+                if (searchEd.s != search) { search = searchEd.s; paletteScroll = 0; searchSel = 0; }
+                caretClock.restart();
                 return true;
             }
-            if (ev.is<sf::Event::MouseButtonPressed>()) searchFocus = false;   // and go on with the click
+            if (const auto* mb = ev.getIf<sf::Event::MouseButtonPressed>()) {
+                const sf::Vector2f m = toWin(mb->position);
+                if (searchBox.contains(m)) { searchEd.cur = searchEd.anc = caretAt(searchEd, searchBox, 11, m.x); caretClock.restart(); return true; }
+                searchFocus = false;   // and go on with the click
+            }
         }
 
         // typing into a parameter or the chain's name
         if (editName || editNode >= 0) {
-            if (const auto* te = ev.getIf<sf::Event::TextEntered>()) {
-                const char32_t c = te->unicode;
-                if (c == 8) { while (!editBuf.empty() && ((unsigned char)editBuf.back() & 0xC0) == 0x80) editBuf.pop_back(); if (!editBuf.empty()) editBuf.pop_back(); }
-                else if (c == 13 || c == 10) applyEdit();
-                else if (c >= 32 && c != 127) {
-                    sf::String s(c);
-                    const auto u = s.toUtf8();
-                    editBuf.append(u.begin(), u.end());
-                }
+            if (const auto* tx = ev.getIf<sf::Event::TextEntered>()) {
+                te.text(tx->unicode);
+                caretClock.restart();
                 return true;
             }
             if (const auto* kp = ev.getIf<sf::Event::KeyPressed>()) {
-                if (kp->code == sf::Keyboard::Key::Escape) { editName = false; editNode = -1; }
-                else if (kp->code == sf::Keyboard::Key::Enter) applyEdit();
+                const TextEdit::Result r = te.key(*kp);
+                if (r == TextEdit::Cancel) { editName = false; editNode = -1; selDrag = false; }
+                else if (r == TextEdit::Apply) applyEdit();
+                caretClock.restart();
                 return true;
             }
-            if (ev.is<sf::Event::MouseButtonPressed>()) applyEdit();   // and go on with the click
+            if (ev.is<sf::Event::KeyReleased>()) return true;
+            // the mouse in the text: the caret there (Shift: select to there; drag: select)
+            const auto inBox = [&](sf::Vector2i px, float& x) {
+                const sf::Vector2f m = toWin(px);
+                const sf::Vector2f p = editInCanvas ? toCanvas(m) : m;
+                x = p.x;
+                return editBox.contains(p);
+            };
+            if (const auto* mb = ev.getIf<sf::Event::MouseButtonPressed>()) {
+                float x = 0;
+                if (mb->button == sf::Mouse::Button::Left && inBox(mb->position, x)) {
+                    te.cur = caretAt(te, editBox, 11, x);
+                    const bool sh = sf::Keyboard::isKeyPressed(sf::Keyboard::Key::LShift) || sf::Keyboard::isKeyPressed(sf::Keyboard::Key::RShift);
+                    if (!sh) te.anc = te.cur;
+                    // a double click selects the word
+                    if (dblClock.getElapsedTime().asMilliseconds() < 350) { te.anc = te.prevWord(te.next(te.cur)); te.cur = te.nextWord(te.cur); }
+                    dblClock.restart();
+                    selDrag = true;
+                    caretClock.restart();
+                    return true;
+                }
+                applyEdit();   // and go on with the click
+            }
+            if (const auto* mm = ev.getIf<sf::Event::MouseMoved>()) {
+                if (selDrag) {
+                    float x = 0;
+                    inBox(mm->position, x);
+                    te.cur = caretAt(te, editBox, 11, x);
+                    return true;
+                }
+            }
+            if (ev.is<sf::Event::MouseButtonReleased>() && selDrag) { selDrag = false; return true; }
+        }
+
+        // Ctrl+S: save the chain
+        if (const auto* kp = ev.getIf<sf::Event::KeyPressed>()) {
+            if (shortcutKey(*kp) && kp->code == sf::Keyboard::Key::S) {
+                if (kp->shift) startName(NameMode::SaveAs); else saveChain();
+                return true;
+            }
         }
 
         if (const auto* mm = ev.getIf<sf::Event::MouseMoved>()) {
@@ -652,8 +871,11 @@ public:
                     if (p.kind == Param::Num) {
                         editNode = dragNode; editParam = dragParam;
                         char buf[48];
-                        std::snprintf(buf, sizeof(buf), "%.*f", p.decimals, p.v);
-                        editBuf = buf;
+                        const double q = std::pow(10.0, p.decimals);
+                        if (p.v != 0.0 && std::fabs(p.v * q - std::round(p.v * q)) > 1e-6 * std::max(1.0, std::fabs(p.v * q))) std::snprintf(buf, sizeof(buf), "%.10g", p.v);
+                        else std::snprintf(buf, sizeof(buf), "%.*f", p.decimals, p.v);
+                        te.start(buf, true, false);   // all selected: typing replaces it
+                        caretClock.restart();
                     }
                 }
             }
@@ -665,9 +887,10 @@ public:
         if (const auto* sc = ev.getIf<sf::Event::MouseWheelScrolled>()) {
             const sf::Vector2f m = toWin(sc->position);
             if (!area.contains(m)) return false;
+            if (menu) { menuScroll -= sc->delta > 0 ? 3 : -3; if (menuScroll < 0) menuScroll = 0; return true; }
             if (palette.contains(m)) { paletteScroll = std::max(0.0f, paletteScroll - sc->delta * 48.0f); return true; }
             if (canvas.contains(m)) {
-                const bool ctrl = sf::Keyboard::isKeyPressed(sf::Keyboard::Key::LControl) || sf::Keyboard::isKeyPressed(sf::Keyboard::Key::RControl);
+                const bool ctrl = shortcutHeld();
                 std::lock_guard<std::mutex> l(pipe.mtx);
                 const sf::Vector2f mc = toCanvas(m);
                 const Hit h = hitTest(mc);
@@ -702,23 +925,34 @@ public:
             const bool right = mb->button == sf::Mouse::Button::Right;
             // menus first
             if (menu) {
+                // the chains menu: the "x" of an entry (once: asks, twice: deleted)
+                if (menu == 1) for (const auto& dh : menuDelHits) {
+                    if (!dh.first.contains(m) || dh.second >= (int)store().items.size()) continue;
+                    if (pendingDel == dh.second) {
+                        const std::string n = store().items[dh.second].name;
+                        if (n != savedAs && chainInUse && chainInUse(n)) say("\"" + n + "\" is open in another tab: close it first");
+                        else deleteSaved(n);
+                        pendingDel = -1;
+                    } else pendingDel = dh.second;
+                    return true;   // the menu stays open
+                }
                 for (const auto& mh : menuHits) {
                     if (!mh.first.contains(m)) continue;
                     if (menu == 1) {
-                        if (mh.second < 0) toolbarAction("new");
+                        if (mh.second == -1) toolbarAction("new");
+                        else if (mh.second == -2) loadSandbox();
                         else if (mh.second < (int)store().items.size()) loadNamed(store().items[mh.second].name);
                     } else if (menu == 2 && mh.second < (int)presets().size()) {
-                        if (dirty) saveNow();
                         const auto& pr = presets()[mh.second];
                         orbit::JsonValue v;
                         if (orbit::parseJson(pr.json, v)) {
-                            const std::string n = store().uniqueName(pr.name);
+                            keepWork();
                             std::string src;
                             { std::lock_guard<std::mutex> l(pipe.mtx); if (Block* in = pipe.input()) if (const Param* sp = in->param("src")) src = sp->show(); }
-                            loadJson(pr.json, n);
-                            if (!src.empty()) setSource(src);
-                            saveNow();
-                            say("Preset loaded as \"" + n + "\"");
+                            loadJson(pr.json, pr.name);
+                            savedAs.clear(); modified = false; dirty = false;
+                            if (!src.empty() && src.rfind("RX", 0) == 0) setSource(src);
+                            say("Preset \"" + pr.name + "\" opened (not saved: Save keeps your version)");
                         }
                     } else if (menu == 3) {
                         std::lock_guard<std::mutex> l(pipe.mtx);
@@ -737,7 +971,7 @@ public:
                 return true;
             }
             if (palette.contains(m)) {
-                if (searchBox.contains(m)) { searchFocus = true; return true; }
+                if (searchBox.contains(m)) { searchFocus = true; searchEd.start(search, false, false); caretClock.restart(); return true; }
                 for (const auto& c : catHits) if (c.first.contains(m) && left) {
                     if (collapsed.count(c.second)) collapsed.erase(c.second); else collapsed.insert(c.second);
                     return true;
@@ -795,7 +1029,10 @@ public:
                     else { menu = 3; menuNode = b->id; menuParam = h.idx; menuAt = toScreen({g.params[h.idx].position.x, g.params[h.idx].position.y + ROW}); }
                     return true;
                 }
-                if (p.kind == Param::Text) { if (left) { editNode = b->id; editParam = h.idx; editBuf = p.text; } return true; }
+                if (p.kind == Param::Text) {
+                    if (left) { editNode = b->id; editParam = h.idx; te.start(p.text, false, p.multiline); caretClock.restart(); }
+                    return true;
+                }
                 if (left) { drag = Drag::Value; dragNode = b->id; dragParam = h.idx; dragStart = m; dragValue = p.v; dragMoved = false; }
                 return true;
             }
@@ -815,8 +1052,8 @@ public:
                 if (b && b->removable) { pipe.remove(selected); selected = -1; markDirty(); }
             }
             // Ctrl+F: search the blocks; Ctrl+0: zoom 100 %
-            if (kp->control && kp->code == sf::Keyboard::Key::F) { searchFocus = true; search.clear(); }
-            if (kp->control && (kp->code == sf::Keyboard::Key::Num0 || kp->code == sf::Keyboard::Key::Numpad0)) zoom = 1.0f;
+            if (shortcutKey(*kp) && kp->code == sf::Keyboard::Key::F) { searchFocus = true; search.clear(); searchEd.start("", false, false); caretClock.restart(); }
+            if (shortcutKey(*kp) && (kp->code == sf::Keyboard::Key::Num0 || kp->code == sf::Keyboard::Key::Numpad0)) zoom = 1.0f;
             return true;   // the workspace has the keyboard while it is shown
         }
         if (ev.is<sf::Event::TextEntered>()) return true;
@@ -828,7 +1065,7 @@ public:
         if (!font) return;
         ensureStore();
         lastDraw.restart();
-        if (dirty && dirtyClock.getElapsedTime().asSeconds() > 0.8f) saveNow();
+        if (dirty && dirtyClock.getElapsedTime().asSeconds() > 0.8f) writeSandbox();
         if (choicesClock.getElapsedTime().asSeconds() > 0.5f) {
             choicesClock.restart();
             std::lock_guard<std::mutex> l(pipe.mtx);
@@ -937,11 +1174,26 @@ public:
                     const float labMax = pr.size.x * 0.55f;
                     while (lab.size() > 3 && measure(lab, 11) > labMax) lab.pop_back();
                     d.text(lab, pr.position.x + 2, pr.position.y + 1, 11, sf::Color(170, 170, 182));
-                    std::string val = (editNode == b.id && editParam == (int)i) ? editBuf + "_" : p.show();
-                    const sf::Color vc = (editNode == b.id && editParam == (int)i) ? sf::Color(255, 220, 120)
-                                       : p.kind == Param::Choice ? sf::Color(255, 190, 110) : sf::Color(235, 235, 240);
                     const float maxW = pr.size.x - measure(lab, 11) - 12;
-                    while (val.size() > 2 && measure(val, 11) > maxW) val.erase(val.size() - 2, 1);
+                    if (editNode == b.id && editParam == (int)i) {
+                        // typing: a box with the caret, scrolled to it
+                        editBox = sf::FloatRect({pr.position.x + pr.size.x - maxW - 4, pr.position.y}, {maxW + 4, ROW});
+                        editInCanvas = true;
+                        drawEdit(d, te, editBox, 11, sf::Color(255, 225, 140));
+                        continue;
+                    }
+                    const sf::Color vc = p.kind == Param::Choice ? sf::Color(255, 190, 110) : sf::Color(235, 235, 240);
+                    // too long: its start and its end, ".." between (a key's both ends stay readable)
+                    std::string val = TextEdit::shown(p.show());
+                    if (measure(val, 11) > maxW) {
+                        TextEdit cut; cut.s = val;
+                        size_t h = cut.prev(cut.next(val.size() / 2)), t = h;
+                        while (h > 0 && measure(val.substr(0, h) + ".." + val.substr(t), 11) > maxW) {
+                            h = cut.prev(h);
+                            if (measure(val.substr(0, h) + ".." + val.substr(t), 11) > maxW) t = cut.next(t);
+                        }
+                        val = val.substr(0, h) + ".." + val.substr(t);
+                    }
                     d.text(val, pr.position.x + pr.size.x - measure(val, 11) - 2, pr.position.y + 1, 11, vc);
                 }
                 const auto bt = b.buttons();
@@ -983,8 +1235,9 @@ public:
             const float x = palette.position.x + 10;
             searchBox = sf::FloatRect({palette.position.x + 6, palette.position.y + 6}, {PW - 12, 22});
             d.rect(searchBox, searchFocus ? sf::Color(50, 44, 30) : sf::Color(34, 36, 44), searchFocus ? sf::Color(255, 160, 40) : sf::Color(70, 72, 84));
-            if (search.empty() && !searchFocus) d.text("search blocks (Ctrl+F)", x, searchBox.position.y + 4, 11, sf::Color(110, 110, 122));
-            else d.text(search + (searchFocus ? "_" : ""), x, searchBox.position.y + 4, 11, sf::Color(240, 240, 245));
+            if (search.empty() && !searchFocus) d.text("search blocks (" PL_MOD "+F)", x, searchBox.position.y + 4, 11, sf::Color(110, 110, 122));
+            else if (searchFocus) drawEdit(d, searchEd, searchBox, 11, sf::Color(240, 240, 245));
+            else d.text(search, x, searchBox.position.y + 4, 11, sf::Color(240, 240, 245));
             const auto items = paletteItems();
             const float top = palette.position.y + 34, bottom = palette.position.y + palette.size.y - 4;
             float y = top - paletteScroll;
@@ -1064,26 +1317,34 @@ public:
             float x = toolbar.position.x + 8;
             const float y = toolbar.position.y + 6, h = 22;
             const std::string name = currentName();
-            const std::string shown = editName ? editBuf + "_" : name + "  v";
-            const float nw = std::clamp(measure(shown, 12) + 24, 180.0f, 320.0f);
+            const std::string shown = name + (modified ? " *" : "") + "  v";
+            const float nw = std::clamp(measure(editName ? te.s : shown, 12) + 24, 180.0f, 320.0f);
             const sf::FloatRect nr({x, y}, {nw, h});
-            d.rect(nr, editName ? sf::Color(60, 50, 20) : sf::Color(44, 46, 56), sf::Color(255, 150, 40));
-            d.text(shown, x + 8, y + 4, 12, sf::Color::White);
+            if (editName) {
+                editBox = nr; editInCanvas = false;
+                drawEdit(d, te, nr, 12, sf::Color::White);
+                const char* hint = nameMode == NameMode::SaveAs ? "save as: type a name, Enter" : "rename: Enter";
+                d.text(hint, x + 4, y + h + 1, 9, sf::Color(255, 190, 110));
+            } else {
+                d.rect(nr, sf::Color(44, 46, 56), sf::Color(255, 150, 40));
+                d.text(shown, x + 8, y + 4, 12, modified ? sf::Color(255, 225, 150) : sf::Color::White);
+            }
             toolHits.push_back({nr, "chains"});
             x += nw + 10;
-            const std::pair<const char*, const char*> bts[] = {{"new", "New"}, {"dup", "Duplicate"}, {"rename", "Rename"}, {"delete", "Delete"},
+            const std::pair<const char*, const char*> bts[] = {{"new", "New"}, {"save", "Save"}, {"saveas", "Save as"}, {"rename", "Rename"}, {"delete", "Delete"},
                                                                {"presets", "Presets v"}, {"import", "Import JSON"}, {"export", "Export JSON"}, {"exportall", "Export all"},
                                                                {"help", "?"}};
             for (const auto& b : bts) {
                 const float bw = measure(b.second, 11) + 18;
                 const sf::FloatRect br({x, y}, {bw, h});
-                button(d, br, b.second, br.contains(mouse), (menu == 2 && std::string(b.first) == "presets") || (showHelp && std::string(b.first) == "help"));
+                const std::string id = b.first;
+                button(d, br, b.second, br.contains(mouse), (menu == 2 && id == "presets") || (showHelp && id == "help") || (modified && id == "save"));
                 toolHits.push_back({br, b.first});
                 x += bw + 6;
             }
             std::string right = rxInfo;
             if (msgClock.getElapsedTime().asSeconds() < 6.0f && !msg.empty()) right = msg;
-            else if (dirty) right += "   (saving...)";
+            else if (modified) right += savedAs.empty() ? "   (not saved - in the Sandbox; " PL_MOD "+S saves)" : "   (unsaved changes - " PL_MOD "+S saves)";
             const float maxRight = toolbar.position.x + toolbar.size.x - x - 20;
             while (right.size() > 3 && measure(right, 11) > maxRight) right.erase(0, 1);
             d.text(right, toolbar.position.x + toolbar.size.x - measure(right, 11) - 12, y + 4, 11,
@@ -1093,19 +1354,22 @@ public:
         // ---- help ----
         if (showHelp) {
             const char* help[] = {
-                "Blocks: drag from the list onto the canvas (or click: next to the last one). Search (Ctrl+F): name or function, arrows + Enter.",
+                "Blocks: drag from the list onto the canvas (or click: next to the last one). Search (" PL_MOD "+F): name or function, arrows + Enter.",
                 "Wires: drag from an output (right side) to an input (left side). Drag a connected input to pull its wire off;",
                 "       right-click an input to disconnect. Colours: I/Q blue, real green, symbols/bits orange, frames pink, image white.",
                 "       An output marked 'same as the input' carries what comes in (I/Q or real).",
                 "       Scope: every wire opens one more input (up to 8), each channel in its own colour.",
                 "       Feedback: a wire may go back to an earlier block if the loop passes a Delay (z^-n); n samples per step.",
                 "Numbers: drag sideways, mouse wheel (Shift: finer), or click and type. Choices: click for the list, right-click: previous.",
-                "Canvas: drag the empty space to move, wheel to scroll, Ctrl+wheel to zoom (Ctrl+0: 100 %). Del: remove the selected block.",
+                "Canvas: drag the empty space to move, wheel to scroll, " PL_MOD "+wheel to zoom (" PL_MOD "+0: 100 %). Del: remove the selected block.",
                 "Signal: the Channel input takes a receiver (its orange Analyzer channel; the Analyzer goes on by itself). More inputs:",
                 "       Sources > Channel input. Sources (generators) run on their own, so a chain works without a radio.",
                 "       Add / Multiply / Real to complex line up their inputs; one at another rate is converted (amber note on the block).",
                 "Tabs: '+ Pipeline' opens another chain (each runs on its own thread); drag a tab sideways to reorder.",
-                "Saved: every change, a moment later (pipelines.json). Export / Import JSON to share chains.",
+                "Saving: Save / " PL_MOD "+S keeps the chain (Save as / " PL_MOD "+Shift+S: under a new name). Unsaved work goes to the one Sandbox",
+                "       (Chains menu, top): the last thing you worked on. Delete old chains with the x in the Chains menu (click it twice).",
+                "Text: arrows, Home/End, Shift to select, " PL_MOD "+A/C/X/V/Z, double click: a word; Shift+Enter: a new line in lists.",
+                "       Export / Import JSON to share chains.",
             };
             float hh = 12.0f + 16.0f * (sizeof(help) / sizeof(help[0]));
             const sf::FloatRect hr({canvas.position.x + 20, canvas.position.y + 14}, {std::min(canvas.size.x - 40, 820.0f), hh});
@@ -1151,14 +1415,16 @@ public:
 
         // ---- menus ----
         menuHits.clear();
+        menuDelHits.clear();
         if (menu) {
             std::vector<std::pair<std::string, int>> items;
             std::string current;
             float x = toolbar.position.x + 8, y0 = toolbar.position.y + toolbar.size.y;
             if (menu == 1) {
+                if (!sandboxLabel.empty()) items.push_back({sandboxLabel, -2});
                 for (size_t i = 0; i < store().items.size(); i++) items.push_back({store().items[i].name, (int)i});
                 items.push_back({"+ New chain", -1});
-                current = currentName();
+                current = savedAs;
             } else if (menu == 2) {
                 for (size_t i = 0; i < presets().size(); i++) items.push_back({presets()[i].name, (int)i});
                 for (const auto& b : toolHits) if (b.id == "presets") x = b.r.position.x;
@@ -1172,19 +1438,42 @@ public:
                 x = menuAt.x; y0 = menuAt.y;
             }
             float mw = 220;
-            for (const auto& it : items) mw = std::max(mw, measure(it.first, 12) + 30);
-            const float mh = items.size() * 20.0f + 6;
+            for (const auto& it : items) mw = std::max(mw, measure(it.first, 12) + (menu == 1 ? 60 : 30));
+            // more entries than fit: the wheel scrolls them
+            const int fit = std::max(3, (int)((area.size.y - 10) / 20.0f));
+            const int rows = std::min((int)items.size(), fit);
+            menuScroll = std::clamp(menuScroll, 0, std::max(0, (int)items.size() - rows));
+            const float mh = rows * 20.0f + 6;
             if (y0 + mh > area.position.y + area.size.y) y0 = std::max(area.position.y, area.position.y + area.size.y - mh);
             if (x + mw > area.position.x + area.size.x) x = area.position.x + area.size.x - mw;
             d.rect(sf::FloatRect({x, y0}, {mw, mh}), sf::Color(36, 38, 46), sf::Color(255, 150, 40));
             float y = y0 + 3;
-            for (const auto& it : items) {
+            for (int k = menuScroll; k < menuScroll + rows; k++) {
+                const auto& it = items[k];
                 const sf::FloatRect ir({x + 2, y}, {mw - 4, 20});
-                if (ir.contains(mouse)) d.rect(ir, sf::Color(70, 60, 40));
-                d.text(it.first, x + 12, y + 3, 12, it.first == current ? sf::Color(255, 190, 110) : sf::Color(225, 225, 232));
+                const sf::FloatRect xr({x + mw - 26, y + 1}, {22, 18});
+                const bool canDel = menu == 1 && it.second >= 0;
+                if (ir.contains(mouse) && !(canDel && xr.contains(mouse))) d.rect(ir, sf::Color(70, 60, 40));
+                const sf::Color c = it.second == -2 ? sf::Color(150, 220, 255) : it.first == current ? sf::Color(255, 190, 110) : sf::Color(225, 225, 232);
+                d.text(it.first, x + 12, y + 3, 12, c);
                 menuHits.push_back({ir, it.second});
+                if (canDel) {
+                    const bool ask = pendingDel == it.second;
+                    if (ask) {
+                        const sf::FloatRect ar({x + mw - 74, y + 1}, {70, 18});
+                        d.rect(ar, sf::Color(150, 40, 40), sf::Color(240, 90, 90));
+                        d.text("delete?", ar.position.x + 12, y + 3, 11, sf::Color::White);
+                        menuDelHits.push_back({ar, it.second});
+                    } else {
+                        if (xr.contains(mouse)) d.rect(xr, sf::Color(110, 40, 40));
+                        d.text("x", xr.position.x + 8, y + 2, 12, xr.contains(mouse) ? sf::Color(255, 140, 140) : sf::Color(150, 150, 160));
+                        menuDelHits.push_back({xr, it.second});
+                    }
+                }
                 y += 20;
             }
+            if (menuScroll > 0) d.text("^ more", x + mw - 60, y0 + 2, 9, sf::Color(150, 150, 160));
+            if (menuScroll + rows < (int)items.size()) d.text("v more (wheel)", x + mw - 90, y0 + mh - 13, 9, sf::Color(150, 150, 160));
         }
     }
 

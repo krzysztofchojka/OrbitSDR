@@ -1,0 +1,125 @@
+{
+ "name": "rs",
+ "nodes": [
+  {
+   "id": 1,
+   "type": "input",
+   "x": 0,
+   "y": 0,
+   "params": {}
+  },
+  {
+   "id": 2,
+   "type": "msgsrc",
+   "x": 0,
+   "y": 60,
+   "params": {
+    "m": "0123456789ABCDEFGHIJKLMN %n",
+    "every": 0.05
+   }
+  },
+  {
+   "id": 3,
+   "type": "slice",
+   "x": 230,
+   "y": 60,
+   "params": {
+    "from": 0,
+    "n": 24
+   }
+  },
+  {
+   "id": 4,
+   "type": "rs2",
+   "x": 460,
+   "y": 60,
+   "params": {
+    "mode": 1,
+    "n": 32,
+    "k": 24,
+    "gf": "0x11D",
+    "fcr": 0,
+    "prim": 1,
+    "dual": 0
+   }
+  },
+  {
+   "id": 5,
+   "type": "biterr",
+   "x": 690,
+   "y": 60,
+   "params": {
+    "p": 0.008
+   }
+  },
+  {
+   "id": 6,
+   "type": "rs2",
+   "x": 920,
+   "y": 60,
+   "params": {
+    "mode": 0,
+    "n": 32,
+    "k": 24,
+    "gf": "0x11D",
+    "fcr": 0,
+    "prim": 1,
+    "dual": 0,
+    "bad": 0,
+    "out": 0
+   }
+  },
+  {
+   "id": 7,
+   "type": "text",
+   "x": 0,
+   "y": 220,
+   "params": {}
+  },
+  {
+   "id": 8,
+   "type": "text",
+   "x": 230,
+   "y": 220,
+   "params": {}
+  }
+ ],
+ "links": [
+  {
+   "from": 2,
+   "out": 0,
+   "to": 3,
+   "in": 0
+  },
+  {
+   "from": 3,
+   "out": 0,
+   "to": 4,
+   "in": 0
+  },
+  {
+   "from": 4,
+   "out": 0,
+   "to": 5,
+   "in": 1
+  },
+  {
+   "from": 5,
+   "out": 1,
+   "to": 6,
+   "in": 0
+  },
+  {
+   "from": 6,
+   "out": 0,
+   "to": 7,
+   "in": 0
+  },
+  {
+   "from": 5,
+   "out": 1,
+   "to": 8,
+   "in": 0
+  }
+ ]
+}

@@ -54,6 +54,7 @@
 // Satellite map and tracking
 #include "orbit/MapWindow.h"
 #include "MacWindowFix.h"
+#include "Headless.h"         // --run / --test: a pipeline without the window
 #include "UiScale.h"
 
 // =====================================================================
@@ -145,7 +146,12 @@ struct Receiver {
     }
 };
 
-int main() {
+int main(int argc, char** argv) {
+    // Headless: a pipeline (or test vectors) without opening a window
+    if (headless::wanted(argc, argv)) {
+        pl::hooks().storePath = []() { return getConfigFilePath("pipelines.json"); };
+        return headless::main(argc, argv);
+    }
     #ifdef _WIN32
     HMODULE hUser32 = LoadLibraryA("user32.dll");
     if (hUser32) {
@@ -319,6 +325,25 @@ int main() {
     pl::hooks().audioPush = [&](int stream, const std::vector<float>& lr) { audio.pushSamples(lr, stream); };
     pl::hooks().audioClose = [&](int stream) { audio.removeStream(stream); };
     // the receivers a Channel input can take ("RX2  RTL-SDR  101.700"; the first word is the key)
+    pl::hooks().openFileDialog = []() { return openRecordingDialog(); };
+    // a Tune block (any thread): the request waits for the UI thread (applied in the main loop)
+    struct PipeTune { int rx; double freqHz, widthHz; bool doppler; };
+    std::mutex pipeTuneMtx;
+    std::vector<PipeTune> pipeTunes;
+    pl::hooks().tuneChannel = [&](int rx, double f, double w, bool doppler) -> std::string {
+        std::lock_guard<std::mutex> l(pipeTuneMtx);
+        pipeTunes.push_back({rx, f, w, doppler});
+        char b[96];
+        std::snprintf(b, sizeof(b), "RX%d: %.4f MHz, %.1f kHz wide%s", rx, f / 1e6, w / 1000.0, doppler ? ", Doppler by the map's tracking" : "");
+        return b;
+    };
+    // a Subchain's "Open": its chain in a tab of its own (the one that has it, or a new one)
+    pl::hooks().openChainTab = [&](const std::string& name) {
+        pl::Workspace* w = pl::Hub::get().openIn(name, nullptr);
+        if (!w) w = pl::Hub::get().add(name, "", &font);
+        pipeUid = w->uid;
+        pipeShown = true;
+    };
     pl::hooks().receivers = [&]() {
         std::vector<std::string> v;
         for (auto& r : receivers) v.push_back(r->title());
@@ -2157,7 +2182,7 @@ int main() {
         stripHits.clear();
         auto drawOnePipe = [&](pl::Workspace* w) {
             const bool sel = pipeShown && w->uid == pipeUid;
-            std::string title = "Pipeline: " + w->editor.title();
+            std::string title = "Pipeline: " + w->editor.tabTitle();
             if (title.size() > 42) title = title.substr(0, 40) + "..";
             sf::Text probe(font, sf::String::fromUtf8(title.begin(), title.end()), 22);
             const float tw = probe.getGlobalBounds().size.x * 0.5f + 40.0f;
@@ -2307,6 +2332,55 @@ int main() {
                 closeReceiver(a.rx);   // (a pipeline taking it shows "not available" on its input)
             }
             else if (a.kind == 3) switchReceiver(a.rx);
+        }
+        // Tune blocks of the pipelines: a receiver's Analyzer channel to a frequency (and the
+        // radio there when it is outside the band); Doppler: the tracker moves that channel
+        {
+            std::vector<PipeTune> todo;
+            { std::lock_guard<std::mutex> l(pipeTuneMtx); todo.swap(pipeTunes); }
+            for (const PipeTune& t : todo) {
+                Receiver* r = nullptr;
+                for (auto& rxp : receivers) if (rxp->id == t.rx) r = rxp.get();
+                if (!r || !r->analyzer) continue;
+                if (!r->analyzer->enabled)
+                    for (size_t i = 0; i < r->decMods.size(); i++) if (r->decMods[i] == r->analyzer) {
+                        activateDecoderOn(r, i, true);
+                        if (r == cur) decoders[i].chk->checked = true;
+                    }
+                const long long f = (long long)std::llround(t.freqHz);
+                double rate = 2e6;
+                bool hw = false;
+                {
+                    std::lock_guard<std::mutex> l(r->sd.sourceMtx);
+                    if (r->sd.source) { rate = r->sd.source->getSampleRate(); hw = r->sd.source->isHardware(); }
+                }
+                if (rate <= 0) rate = 2e6;
+                // outside the received band: the radio goes there (the channel a quarter of the band
+                // off the centre, away from the DC spike), the tuner onto the signal
+                if (hw && std::abs((double)(f - r->centerFreq)) + t.widthHz / 2.0 > rate * 0.45) {
+                    const long long c = f + (long long)std::llround(rate * 0.25);
+                    r->centerFreq = c;
+                    {
+                        std::lock_guard<std::mutex> l(r->sd.mtx);
+                        r->sd.centerFreq = c;
+                        r->sd.tunedFreqPercent = 0.5 + (double)(f - c) / rate;
+                        r->sd.viewCenterPct = 0.5;
+                    }
+                    r->pendingCenterFreq = c;
+                    r->debouncer.restart();
+                    if (r == cur) freqVFO.setFrequency(f);
+                }
+                ChannelSet* cs = r->analyzer->channelSet();
+                const auto chans = cs->snapshot();
+                const int id = chans.empty() ? cs->addChannel(f) : chans.front().id;
+                if (!chans.empty()) cs->moveTo(id, f);
+                if (id) cs->setChannelWidth(id, t.widthHz);
+                if (t.doppler) {
+                    satTracker.target = orbit::TrackTarget::Decoder;
+                    satTracker.decoderName = SignalAnalyzer::NAME;
+                    satTracker.rxId = r->id;
+                }
+            }
         }
         // A pipeline's Channel input took a receiver: its Analyzer (the orange channel) goes on
         {
@@ -4405,15 +4479,17 @@ int main() {
     // before the speaker (AudioSink) and the receivers go
     {
         const auto tabsNow = pl::Hub::get().list();
+        // a change still waiting goes into the sandbox first (it decides which tab holds it)
+        for (pl::Workspace* w : tabsNow) w->editor.flush();
         saveMgr.set("pipe_tabs", (int)tabsNow.size());
         int shownIdx = -1;
         for (size_t i = 0; i < tabsNow.size(); i++) {
-            saveMgr.set("pipe_tab" + std::to_string(i), toHex(tabsNow[i]->editor.title()));
+            saveMgr.set("pipe_tab" + std::to_string(i), toHex(tabsNow[i]->editor.persistKey()));   // "": unsaved, not reopened
             saveMgr.set("pipe_tab_slot" + std::to_string(i), tabsNow[i]->slot);
             if (pipeShown && tabsNow[i]->uid == pipeUid) shownIdx = (int)i;
         }
         saveMgr.set("pipe_shown", shownIdx);
-        for (pl::Workspace* w : tabsNow) pl::Hub::get().close(w);
+        for (pl::Workspace* w : tabsNow) pl::Hub::get().close(w, false);
     }
     for (size_t i = 0; i < receivers.size(); i++) {
         saveMgr.set("rx" + std::to_string(i + 1) + "_speaker", receivers[i]->sd.audioOut.load());
