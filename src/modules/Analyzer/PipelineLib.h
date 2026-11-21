@@ -1298,7 +1298,9 @@ public:
 
 class WaterfallBlock : public Block {
     std::vector<Complex> buf; std::vector<std::vector<float>> rows; bool iq = true; double rate = 0;
-    sf::Texture tex; bool dirty = true; static constexpr size_t N = 512, ROWS = 160;
+    std::unique_ptr<sf::Texture> texp;   // lazy: constructing one opens a GL context (X11 on Linux), so headless runs must never make one
+    sf::Texture& tex() { if (!texp) texp = std::make_unique<sf::Texture>(); return *texp; }
+    bool dirty = true; static constexpr size_t N = 512, ROWS = 160;
 public:
     WaterfallBlock() { type = "waterfall"; title = "Waterfall"; category = "Displays"; ins = {{"in", PT::Any}};
                        addNum("range", "Range", 60, 10, 140, 5, "dB"); }
@@ -1331,11 +1333,11 @@ public:
                 p[0] = (uint8_t)(255 * std::clamp(t * 3 - 1.5f, 0.0f, 1.0f)); p[1] = (uint8_t)(255 * std::clamp(t * 3 - 0.8f, 0.0f, 1.0f) * 0.9f);
                 p[2] = (uint8_t)(255 * std::clamp(t * 2.0f, 0.0f, 1.0f) * (1 - std::clamp(t * 3 - 2.0f, 0.0f, 1.0f))); p[3] = 255;
             }
-            if (tex.resize({(unsigned)W, (unsigned)ROWS})) tex.update(px.data());
+            if (tex().resize({(unsigned)W, (unsigned)ROWS})) tex().update(px.data());
             dirty = false;
         }
-        sf::Sprite sp(tex);
-        sp.setScale({r.size.x / tex.getSize().x, r.size.y / tex.getSize().y});
+        sf::Sprite sp(tex());
+        sp.setScale({r.size.x / tex().getSize().x, r.size.y / tex().getSize().y});
         sp.setPosition(r.position);
         d.win->draw(sp);
     }

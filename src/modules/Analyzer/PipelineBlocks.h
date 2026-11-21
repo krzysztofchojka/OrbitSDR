@@ -1190,7 +1190,8 @@ class ImageView : public Block {
     std::vector<uint8_t> px;          // width * rows
     int width = 0, rows = 0;
     static constexpr int MAX_ROWS = 6000;
-    sf::Texture tex;
+    std::unique_ptr<sf::Texture> texp;   // lazy: constructing one opens a GL context (X11 on Linux), so headless runs must never make one
+    sf::Texture& tex() { if (!texp) texp = std::make_unique<sf::Texture>(); return *texp; }
     int texRows = -1, texFrom = 0;
     std::string saved;
 public:
@@ -1246,11 +1247,11 @@ public:
                 const uint8_t g = px[(size_t)from * width + i];
                 rgba[i * 4] = rgba[i * 4 + 1] = rgba[i * 4 + 2] = g; rgba[i * 4 + 3] = 255;
             }
-            if (tex.resize({(unsigned)width, (unsigned)vis})) tex.update(rgba.data());
-            tex.setSmooth(true);
+            if (tex().resize({(unsigned)width, (unsigned)vis})) tex().update(rgba.data());
+            tex().setSmooth(true);
             texRows = rows; texFrom = from;
         }
-        sf::Sprite sp(tex);
+        sf::Sprite sp(tex());
         sp.setScale({scale, scale});
         sp.setPosition({r.position.x, r.position.y + (whole ? 0.0f : r.size.y - vis * scale)});
         d.win->draw(sp);
