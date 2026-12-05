@@ -1469,16 +1469,20 @@ public:
 class ByteSink : public Block {
     std::ofstream f; uint64_t bytes = 0; std::string path, msg; uint8_t acc = 0; int nb = 0;
 public:
-    ByteSink() { type = "bytesink"; title = "Byte file (record)"; category = "Sinks"; ins = {{"frames", PT::Frames}, {"bits", PT::Sym}}; }
+    ByteSink() { type = "bytesink"; title = "Byte file (record)"; category = "Sinks"; ins = {{"frames", PT::Frames}, {"bits", PT::Sym}};
+                 addChoice("start", "Start", {"with the Record button", "at once (headless runs, test vectors)"});
+                 addText("path", "File (empty: recordings folder)", ""); }
+    bool autoStarted = false;
     ~ByteSink() override { if (f.is_open()) f.close(); }
     std::vector<std::string> buttons() const override { return {f.is_open() ? "Stop" : "Record"}; }
     std::string status() const override { return f.is_open() ? "recording, " + std::to_string(bytes) + " bytes" : (msg.empty() ? "press Record" : msg); }
     void onButton(int) override {
         if (f.is_open()) { f.close(); msg = "saved " + path; return; }
-        path = outPath("pipeline_bytes", ".bin"); f.open(path, std::ios::binary); bytes = 0;
+        path = text("path").empty() ? outPath("pipeline_bytes", ".bin") : text("path"); f.open(path, std::ios::binary); bytes = 0;
         if (!f) msg = "could not write " + path;
     }
     void process(const std::vector<const Stream*>& in) override {
+        if (choice("start") == 1 && !autoStarted) { autoStarted = true; if (!f.is_open()) onButton(0); }
         if (!f.is_open()) return;
         if (in[0]) for (const auto& fr : in[0]->frames) { f.write((const char*)fr.data(), fr.size()); bytes += fr.size(); }
         if (in[1]) for (uint8_t b : in[1]->sym) {

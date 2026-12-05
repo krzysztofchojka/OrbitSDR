@@ -54,6 +54,7 @@ private:
     NarrowChannel ch;
     an::Analyzer core;
     std::vector<std::complex<float>> tmp;
+    std::complex<double> wholeNco {1.0, 0.0};   // the shift of a very wide channel (no filter)
     long long centerHz = 0;
     long long chanHz = 0;          // where the analysed channel was (absolute; offset if unknown)
     double chanWidth = 0.0;
@@ -200,7 +201,8 @@ public:
         channels.defaultWidth = 12500.0;
         channels.listenMode = Mode::NFM;
         channels.resizable = true;          // the user sets the width to the signal
-        channels.followTunerWidth = true;   // on the tuner: the tuner's bandwidth
+        channels.followTunerWidth = true;   // on the tuner: the tuner's bandwidth ...
+        channels.ownEdgesOnTuner = true;    // ... until its own edges are dragged (any width, e.g. a whole 8 MHz multiplex)
         // the detector hands its captures to the analysis thread (two waiting at most:
         // a newer one replaces the oldest, the panel wants the latest)
         core.onCapture = [this](an::Capture&& c) {
@@ -291,7 +293,12 @@ public:
         std::lock_guard<std::mutex> l(mtx);
         const auto rc = channels.update(centerHz, sampleRate, tunedOffset, tunerBw);
         if (rc.empty() || !rc[0].inBand) return;
-        const double w = std::clamp(rc[0].ch.widthHz, 500.0, sampleRate * 0.8);
+        // any width. Three quarters of the band or more: no filter (at the radio's full rate it cost a
+        // whole core, the receiver's DSP fell behind and lost samples; a channel that wide wants the
+        // band anyway): the radio's samples, only moved when the channel is off the centre
+        const bool whole = rc[0].ch.widthHz >= sampleRate * 0.75;
+        const double w = whole ? sampleRate : std::clamp(rc[0].ch.widthHz, 100.0, sampleRate);
+        const double wholeShift = whole && std::fabs(rc[0].offsetHz) > 1000.0 ? rc[0].offsetHz : 0.0;
         // another signal (moved, resized, other sample rate): start over
         if (sampleRate != lastRate || std::fabs(w - chanWidth) > 1.0 || std::llabs(rc[0].freqHz - chanHz) > 100) {
             ch.reset();
@@ -303,15 +310,31 @@ public:
             chanWidth = w;
             chanHz = rc[0].freqHz;
             char b[96];
-            if (chanHz > 1000000) std::snprintf(b, sizeof(b), "%.4f MHz, %.1f kHz wide, %.0f kS/s", chanHz / 1e6, w / 1000.0, outRate(w, sampleRate) / 1000.0);
+            if (whole) std::snprintf(b, sizeof(b), "whole band %.4f MHz, %.0f kS/s (no filter)", (centerHz + wholeShift) / 1e6, sampleRate / 1000.0);
+            else if (chanHz > 1000000) std::snprintf(b, sizeof(b), "%.4f MHz, %.1f kHz wide, %.0f kS/s", chanHz / 1e6, w / 1000.0, outRate(w, sampleRate) / 1000.0);
             else std::snprintf(b, sizeof(b), "%+.1f kHz, %.1f kHz wide, %.0f kS/s", chanHz / 1000.0, w / 1000.0, outRate(w, sampleRate) / 1000.0);
             inputInfo = b;
         }
-        ch.configure(sampleRate, rc[0].offsetHz, outRate(w, sampleRate), w / 2.0, std::max(200.0, w * 0.08), 2.0);
         tmp.clear();
-        ch.process(iq.data(), iq.size(), tmp);
+        if (whole) {
+            tmp.reserve(iq.size());
+            if (wholeShift == 0.0) for (const auto& c : iq) tmp.emplace_back((float)c.real(), (float)c.imag());
+            else {   // the channel's centre to 0 Hz
+                const std::complex<double> step = std::polar(1.0, -2.0 * 3.14159265358979323846 * wholeShift / sampleRate);
+                for (const auto& c : iq) {
+                    const std::complex<double> v = c * wholeNco;
+                    tmp.emplace_back((float)v.real(), (float)v.imag());
+                    wholeNco *= step;
+                }
+                wholeNco /= std::abs(wholeNco);
+            }
+        } else {
+            ch.configure(sampleRate, rc[0].offsetHz, outRate(w, sampleRate), w / 2.0, std::max(200.0, w * 0.08), 2.0);
+            ch.process(iq.data(), iq.size(), tmp);
+        }
+        const double tagHz = whole ? (double)centerHz + wholeShift : (double)chanHz;
         if (look) core.push(tmp.data(), tmp.size());   // captures go to the analysis thread
-        if (feed) pl::Hub::get().publish(rxId, tmp.data(), tmp.size(), outRate(w, sampleRate), inputInfo, chanHz > 1000000 ? (double)chanHz : 0.0);
+        if (feed) pl::Hub::get().publish(rxId, tmp.data(), tmp.size(), outRate(w, sampleRate), inputInfo, tagHz > 1000000 ? tagHz : 0.0);
     }
 
     bool handleEvent(const sf::Event& ev, const sf::RenderWindow& win) override {

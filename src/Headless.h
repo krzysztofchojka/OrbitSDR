@@ -13,7 +13,8 @@
 //  CHAIN: a chain file (.json), or the name of a saved chain / a preset.
 //  SPEC:  none (only the chain's own sources: generators, File source,
 //         UDP / TCP / ZeroMQ), file:PATH (a recording: WAV, SigMF, raw),
-//         rtl_tcp://HOST:PORT, rtlsdr[:INDEX].
+//         rtl_tcp://HOST:PORT, rtlsdr[:INDEX], sdrplay[:SERIAL]
+//         (--hw NAME=VALUE: a radio option, e.g. antenna=1 for the RSPdx's port B).
 //  The source's I/Q goes to the chain's Channel input, cut to a channel
 //  (--chan-offset / --chan-width, like the orange Analyzer channel) or
 //  whole. What reaches a display or a sink (Text display, AX.25, Message
@@ -35,6 +36,7 @@ struct Options {
     double freq = 0, rate = 0, gain = -1, chanOffset = 0, chanWidth = 0, seconds = 0;
     bool fast = false, quiet = false, print = true;
     std::vector<std::string> sets;   // "ID.KEY=VALUE"
+    std::vector<std::string> hw;     // "NAME=VALUE": radio options (antenna, bias_t, ppm ...)
     std::string baseDir;             // relative paths in a test are relative to its file
 };
 
@@ -145,16 +147,23 @@ inline int run(const Options& o, Capture* cap, std::string& err) {
         if (!std::filesystem::exists(path) && !o.baseDir.empty()) path = (std::filesystem::path(o.baseDir) / path).string();
         if (!rec.open(path, 0, o.rate > 0 ? o.rate : 0)) { err = rec.err; return 2; }
         kind = File; rate = rec.rate;
-    } else if (spec.rfind("rtl_tcp://", 0) == 0 || spec.rfind("rtlsdr", 0) == 0) {
-        const bool tcp = spec[3] == '_';
-        dev = tcp ? std::unique_ptr<IQSource>(new RtlTcpSource()) : std::unique_ptr<IQSource>(new RtlSdrSource());
-        const std::string id = tcp ? spec.substr(10) : (spec.size() > 7 ? spec.substr(7) : std::string("0"));
+    } else if (spec.rfind("rtl_tcp://", 0) == 0 || spec.rfind("rtlsdr", 0) == 0 || spec.rfind("sdrplay", 0) == 0) {
+        const bool tcp = spec[3] == '_', play = spec[0] == 's';
+        std::string id;
+        if (play) { dev.reset(new SdrPlaySource()); id = spec.size() > 8 ? spec.substr(8) : std::string(); }
+        else if (tcp) { dev.reset(new RtlTcpSource()); id = spec.substr(10); }
+        else { dev.reset(new RtlSdrSource()); id = spec.size() > 7 ? spec.substr(7) : std::string("0"); }
         if (!dev->open(id, (uint32_t)(o.rate > 0 ? o.rate : 2048000))) { err = "cannot open " + spec; return 2; }
         if (o.freq > 0) dev->setCenterFrequency((long long)o.freq);
         if (o.gain >= 0) dev->setGain((int)o.gain);
+        for (const auto& h : o.hw) {
+            const size_t eq = h.find('=');
+            if (eq == std::string::npos) { err = "--hw wants NAME=VALUE, got " + h; return 2; }
+            dev->setHardwareOption(h.substr(0, eq), std::atoi(h.c_str() + eq + 1));
+        }
         dev->start();
         kind = Device; rate = dev->getSampleRate();
-    } else if (spec != "none") { err = "unknown --source " + spec + " (none, file:PATH, rtl_tcp://HOST:PORT, rtlsdr[:N])"; return 2; }
+    } else if (spec != "none") { err = "unknown --source " + spec + " (none, file:PATH, rtl_tcp://HOST:PORT, rtlsdr[:N], sdrplay[:SERIAL])"; return 2; }
 
     NarrowChannel nc;
     const bool cut = o.chanWidth > 0 && kind != None;
@@ -232,7 +241,9 @@ inline int run(const Options& o, Capture* cap, std::string& err) {
             for (auto& b : pipe.nodes) if (b->category == "Network" || b->category == "Sinks") std::fprintf(stderr, "    %s #%d: %s\n", b->title.c_str(), b->id, b->status().c_str());
         }
     }
+    const long long lost = dev ? dev->droppedSamples() : 0;
     if (dev) { dev->stop(); dev->close(); }
+    if (!o.quiet && lost > 0) std::fprintf(stderr, "[headless] the radio lost %lld samples (%.3f s): gaps in its stream\n", lost, rate > 0 ? lost / rate : 0.0);
     if (!o.quiet) std::fprintf(stderr, "[headless] done: %.1f s of signal in %.1f s\n", signal, std::chrono::duration<double>(clk::now() - t0).count());
     return 0;
 }
@@ -340,7 +351,9 @@ inline void usage() {
         "OrbitSDR headless mode\n"
         "  orbitsdr --run CHAIN [options]     run a pipeline without the window\n"
         "      CHAIN                 a chain file (.json), or a saved chain's / preset's name\n"
-        "      --source SPEC         none | file:PATH | rtl_tcp://HOST:PORT | rtlsdr[:INDEX]   (default none)\n"
+        "      --source SPEC         none | file:PATH | rtl_tcp://HOST:PORT | rtlsdr[:INDEX] | sdrplay[:SERIAL]   (default none)\n"
+        "      --hw NAME=VALUE       a radio option (antenna=0/1/2 on an RSPdx: port A/B/C; bias_t=1; ppm=N;\n"
+        "                            lna_state=0..27 with --gain on an SDRplay: more = less gain, for strong signals)\n"
         "      --freq HZ             radio frequency (tunes the radio; tags the stream)\n"
         "      --rate S/s            radio sample rate (or the rate of a raw recording)\n"
         "      --gain DB             radio gain (default: automatic)\n"
@@ -430,6 +443,7 @@ inline int main(int argc, char** argv) {
         else if (a == "--chan-width") o.chanWidth = std::atof(next().c_str());
         else if (a == "--seconds") o.seconds = std::atof(next().c_str());
         else if (a == "--set") o.sets.push_back(next());
+        else if (a == "--hw") o.hw.push_back(next());
         else if (a == "--fast") o.fast = true;
         else if (a == "--quiet") o.quiet = true;
         else if (a == "--no-print") o.print = false;

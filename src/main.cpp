@@ -612,6 +612,18 @@ int main(int argc, char** argv) {
         if (cur->sd.source) cur->sd.source->setHardwareOption("ppm", ppm);
     };
 
+    // SDRplay, fixed gain: the LNA state. 0 is the most gain; strong signals (a city, a wide band at 10 MS/s)
+    // overload the radio with it, a few steps of attenuation keep it linear
+    auto slLna = std::make_shared<Slider>(SIDEBAR_W - 40, 0.0f, 27.0f, 0.0f, "LNA state (fixed gain): 0", font);
+    slLna->onChange = [&](float v) {
+        const int st = (int)std::lround(v);
+        slLna->setText("LNA state (fixed gain): " + std::to_string(st) + (st == 0 ? "  (most gain)" : ""));
+        if (st == cur->sd.hw.lnaState) return;
+        cur->sd.hw.lnaState = st;
+        std::lock_guard<std::mutex> l(cur->sd.sourceMtx);
+        if (cur->sd.source) cur->sd.source->setHardwareOption("lna_state", st);
+    };
+
     auto chkBiasT = std::make_shared<Checkbox>("Bias-T Power", font);
     chkBiasT->onToggle = [&](bool b) {
         cur->sd.hw.biasT = b;
@@ -622,6 +634,11 @@ int main(int argc, char** argv) {
     auto updateRadioControls = [&](int sourceIdx) {
         modRadio->widgets.clear();
         if (sourceIdx != 0) {
+            // SDRplay: the gain is 50 - its IF gain reduction, which the radio takes from 20 to 59 dB:
+            // above 30 the slider did nothing. (The LNA state is the other half of its gain.)
+            slGain->maxVal = sourceIdx == 2 ? 30.0f : 50.0f;
+            if (slGain->currentVal > slGain->maxVal) slGain->currentVal = slGain->maxVal;
+            slGain->updateHandlePos();
             modRadio->addWidget(slGain);
             modRadio->addWidget(chkAgc);
         }
@@ -637,6 +654,9 @@ int main(int argc, char** argv) {
             ddDirectSamp->setSelection(cur->sd.hw.directSampling);
             chkBiasT->checked = cur->sd.hw.biasT;
         } else if (sourceIdx == 2) {
+            modRadio->addWidget(slLna);
+            slLna->setValueSilent((float)cur->sd.hw.lnaState);
+            slLna->setText("LNA state (fixed gain): " + std::to_string(cur->sd.hw.lnaState) + (cur->sd.hw.lnaState == 0 ? "  (most gain)" : ""));
             modRadio->addWidget(lblAntenna);
             modRadio->addWidget(ddAntenna);
             modRadio->addWidget(rowFilters);
@@ -746,6 +766,7 @@ int main(int argc, char** argv) {
             cur->sd.rfGain = -1.0f;
 
             newSource->setHardwareOption("antenna", cur->sd.hw.antennaIndex);
+            newSource->setHardwareOption("lna_state", cur->sd.hw.lnaState);
             newSource->setHardwareOption("fm_notch", cur->sd.hw.fmNotch ? 1 : 0);
             newSource->setHardwareOption("mw_notch", cur->sd.hw.mwNotch ? 1 : 0);
             newSource->setHardwareOption("bias_t", cur->sd.hw.biasT ? 1 : 0);
@@ -1763,6 +1784,7 @@ int main(int argc, char** argv) {
     cur->sd.hw.directSampling = settingsMgr.getInt("hw_direct_samp", 0);
     cur->sd.hw.antennaIndex = settingsMgr.getInt("hw_antenna", 0);
     cur->sd.hw.ppm = std::clamp(settingsMgr.getInt("hw_ppm", 0), -200, 200);
+    cur->sd.hw.lnaState = std::clamp(settingsMgr.getInt("hw_lna_state", 0), 0, 27);
 
     int savedSourceIdx = settingsMgr.getInt("source_type", 0);
     if (savedSourceIdx != 0) {
@@ -2610,7 +2632,8 @@ int main(int argc, char** argv) {
             float bestD = 6.0f;
             for (size_t i = 0; i < chHandles.size(); i++) {
                 const DecoderChannel& c = chHandles[i].ch;
-                if (!chHandles[i].set->resizable || chHandles[i].edge != 0 || chHandles[i].set->widthFollowsTuner(c)) continue;
+                if (!chHandles[i].set->resizable || chHandles[i].edge != 0) continue;
+                if (chHandles[i].set->widthFollowsTuner(c) && !chHandles[i].set->ownEdgesOnTuner) continue;
                 const double off = chCentreOffset(c);
                 if (c.sideband <= 0) { const float d = std::abs(offsetToX(c.lowOffset(off)) - m.x); if (d < bestD) { bestD = d; best = (int)i; } }
                 if (c.sideband >= 0) { const float d = std::abs(offsetToX(c.highOffset(off)) - m.x); if (d < bestD) { bestD = d; best = (int)i; } }
@@ -2634,7 +2657,7 @@ int main(int argc, char** argv) {
                                (std::abs(x - tunerEdgeL) < 6.0f || std::abs(x - tunerEdgeR) < 6.0f);
             if (chEdge.snapTuner) w = slBW->currentVal;
             else w = std::round(w / 100.0) * 100.0;
-            w = std::clamp(w, 500.0, std::max(500.0, hwSampleRate * 0.9));
+            w = std::clamp(w, 100.0, std::max(100.0, hwSampleRate));   // any width, up to the whole band
             chEdge.widthHz = w;
             chEdge.set->setChannelWidth(chEdge.id, w);
         };
@@ -4545,6 +4568,7 @@ int main(int argc, char** argv) {
     saveMgr.set("hw_direct_samp", cur->sd.hw.directSampling);
     saveMgr.set("hw_antenna", cur->sd.hw.antennaIndex);
     saveMgr.set("hw_ppm", cur->sd.hw.ppm);
+    saveMgr.set("hw_lna_state", cur->sd.hw.lnaState);
     saveMgr.set("rtltcp_host", txtHost->getText());
     satTracker.saveSettings(saveMgr);
     mapWindow.saveSettings(saveMgr);

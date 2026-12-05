@@ -2317,6 +2317,11 @@ Works on the ciphertext frames in the same pipeline, as a lesson in why short ke
 - out: none
 - keywords: file record save bytes binary output dump zapis plik binarny
 
+| key | parameter | default | range / choices |
+|---|---|---|---|
+| `start` | Start | 0 | 0 = with the Record button, 1 = at once (headless runs, test vectors) |
+| `path` | File (empty: recordings folder) | "" | text |
+
 ### Code
 
 #### Script (Lua)  (`script`)
@@ -2377,6 +2382,19 @@ Works on the ciphertext frames in the same pipeline, as a lesson in why short ke
 |---|---|---|---|
 | `n` | Output number | 1 | 1 .. 4 |
 | `kind` | Kind | 0 | 0 = I/Q, 1 = real, 2 = symbols / bits, 3 = frames |
+
+### Notes
+
+#### Comment (notes)  (`comment`)
+
+- in: none
+- out: none
+- keywords: comment note notes readme help how to use instructions description label sticky komentarz notatka opis instrukcja jak uzywac pomoc
+
+| key | parameter | default | range / choices |
+|---|---|---|---|
+| `text` | Text (Shift+Enter: new line) | "# How to use this chain\n- what to tune, which block to press\n- where the output goes" | text (several lines: Shift+Enter) |
+| `w` | Width | 320 px | 160 .. 900 px |
 
 ---
 
@@ -2556,3 +2574,14 @@ sync" becomes one block that is reused in several decoders, and a big decoder st
 *Open* opens the inner chain in a tab of its own to edit it; Save it there, then *Reload* the
 Subchain. A Subchain can also take a chain file (`file`), which is how a shared chain or a test
 refers to one. Subchains may nest (up to 8 deep), a chain can't contain itself.
+
+### Comments on the canvas
+
+A **Comment (notes)** block (Notes) is a note in the chain: no ports, it does nothing to the
+signal. Use it to say how an example is used: what to tune, which button to press, where the
+output goes (e.g. "UDP send to 127.0.0.1:1234, then in VLC: Media > Open Network Stream >
+`udp://@:1234`"). The text is shown wrapped; a line starting with `# ` is a heading, `- ` a
+bullet, 4 spaces or `$ ` a command. Click its *Text* row to edit (Shift+Enter: a new line),
+*Width* sets how wide the note is. In a chain file it is an ordinary block:
+`{"id": 9, "type": "comment", "x": 30, "y": 400, "params": {"w": 480, "text": "# Title
+- step one"}}`.

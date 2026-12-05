@@ -181,6 +181,9 @@ public:
     bool followTunerWidth = false;
     // The decoder demodulates with the channel width, so the user may drag the band edges
     bool resizable = false;
+    // On the tuner its edges are its own (any width), not the grey band's (the demodulator's
+    // bandwidth, which stops at its slider's end): dropped on the grey edge it follows it again
+    bool ownEdgesOnTuner = false;
     // Keep a channel on the tuner even when known frequencies are in band (FT8: decode
     // what you are looking at as well as the standard dial frequencies)
     bool alwaysTuner = false;
@@ -216,7 +219,9 @@ public:
                 if (followTunerWidth && tunerWidthHz > 0.0 && !c.customWidth) c.widthHz = tunerWidthHz;
             }
             const double off = c.followVfo ? vfoOffsetHz : (double)(c.freqHz - centreHz);
-            const bool in = std::max(std::abs(c.lowOffset(off)), std::abs(c.highOffset(off))) < rate / 2.0;
+            // in the band; a channel as wide as the band (or wider) while its centre is in it
+            const bool in = std::max(std::abs(c.lowOffset(off)), std::abs(c.highOffset(off))) < rate / 2.0 ||
+                            (c.widthHz >= rate * 0.5 && std::abs(off) < rate / 2.0);
             out.push_back({c.id, off, c.freqHz, in, c});
         }
         return out;

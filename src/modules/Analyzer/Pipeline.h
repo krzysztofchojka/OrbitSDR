@@ -1376,6 +1376,7 @@ public:
 #include "PipelinePlugin.h"    // Plugin (native): a block in a .dll / .so (sdk/orbitsdr_plugin.h)
 #include "PipelineFec.h"       // general FEC: Viterbi (any K / rate / puncturing), RS (any n, k), BCH, Golay, interleaver, BER
 #include "PipelineDsp2.h"      // Resample I/Q, Channel (xlating FIR), FLL band-edge, equalizer, GFSK demodulator
+#include "PipelineNotes.h"     // Comment: a note on the canvas (how a chain is used)
 
 // ---------------------------------------------------------------------
 //  Registry: the palette lists the blocks in this order, grouped by category
@@ -1457,6 +1458,8 @@ inline const std::vector<BlockInfo>& blockList() {
         {"msglog", "Message log", "Network"}, {"mapsink", "Position to map", "Network"}, {"jsonout", "JSON lines (stdout / file)", "Network"},
         {"udpsink", "UDP send", "Network"}, {"tcpsink", "TCP server (send)", "Network"}, {"zmqpub", "ZeroMQ PUB (send)", "Network"},
         {"kiss", "KISS TCP server (AX.25)", "Network"}, {"mqtt", "MQTT publish", "Network"},
+        // notes on the canvas
+        {"comment", "Comment (notes)", "Notes"},
     };
     return l;
 }
@@ -1591,6 +1594,7 @@ inline const char* blockTags(const std::string& t) {
         {"tcpsink", "tcp server network send socket gnu radio stream output siec serwer wysylanie"},
         {"zmqpub", "zeromq zmq pub publish gnu radio network send siec publikowanie"},
         {"kiss", "kiss tnc ax25 aprs direwolf aprsis32 xastir yaac packet tcp server"},
+        {"comment", "comment note notes readme help how to use instructions description label sticky komentarz notatka opis instrukcja jak uzywac pomoc"},
         {"mqtt", "mqtt home assistant node red mosquitto iot broker publish sensor czujnik"},
         {"convenc2", "convolutional encoder fec k5 k7 k9 rate 1/2 1/3 punctured 2/3 3/4 koder splotowy"},
         {"viterbi2", "viterbi decoder convolutional fec any constraint length rate puncturing depuncture k5 k9 dekoder korekcja bledow"},
@@ -1760,6 +1764,7 @@ inline std::unique_ptr<Block> makeBlockRaw(const std::string& t) {
     if (t == "fll") return std::make_unique<FllBandEdge>();
     if (t == "equalizer") return std::make_unique<EqualizerBlock>();
     if (t == "gfsk") return std::make_unique<GfskDemod>();
+    if (t == "comment") return std::make_unique<CommentBlock>();
     if (auto late = makeLateBlock(t)) return late;
     return nullptr;
 }
@@ -1789,6 +1794,7 @@ inline sf::Color categoryColor(const std::string& c) {
     if (c == "Code") return sf::Color(240, 220, 90);
     if (c == "Crypto") return sf::Color(210, 130, 230);
     if (c == "Network") return sf::Color(90, 210, 190);
+    if (c == "Notes") return sf::Color(235, 200, 90);
     return sf::Color(120, 125, 140);   // Displays
 }
 

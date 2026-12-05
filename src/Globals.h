@@ -38,6 +38,7 @@ struct GlobalHwState {
     int directSampling = 0;
     int antennaIndex = 0;
     int ppm = 0;   // frequency correction of the radio's oscillator (RTL-SDR, rtl_tcp, SDRplay)
+    int lnaState = 0;   // SDRplay with a fixed gain: the LNA state (0 = the most gain; strong signals need more)
 };
 // APRS channel (APRS is built into the DSP worker, not a module): 144.800 (EU),
 // 144.390 (US), 145.825 (ISS) ... or the tuner. See modules/Core/DecoderChannels.h

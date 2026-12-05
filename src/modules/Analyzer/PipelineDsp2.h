@@ -31,9 +31,11 @@ class ResampleIQ : public Block {
             }
             for (int k = 0; k < T; k++) bank[p][k] = (float)(bank[p][k] / sum);
         }
-        hist.assign(T, CF(0, 0));
+        hist.assign(2 * T, CF(0, 0));
+        hidx = 0;
         pos = 0.0;
     }
+    int hidx = 0;   // the history is kept twice (hist[i] == hist[i + T]): the last T samples are contiguous
 public:
     ResampleIQ() { type = "resampleiq"; title = "Resample (I/Q, any rate)"; category = "Resampling"; ins = {{"in", PT::IQ}}; setOuts({{"out", PT::IQ}});
                    addNum("rate", "Output rate", 48000, 100, 100e6, 1000, "S/s"); }
@@ -47,13 +49,14 @@ public:
         const double step = in[0]->rate / outRate;
         o.iq.reserve((size_t)(in[0]->iq.size() / step) + 2);
         for (const CF& x : in[0]->iq) {
-            std::memmove(hist.data(), hist.data() + 1, (T - 1) * sizeof(CF));
-            hist[T - 1] = x;
+            hist[(size_t)hidx] = hist[(size_t)hidx + T] = x;
+            hidx = hidx + 1 == T ? 0 : hidx + 1;
+            const float* w = reinterpret_cast<const float*>(hist.data() + hidx);   // oldest .. newest
             while (pos < 1.0) {
-                const auto& h = bank[(int)std::lround(pos * P)];
-                CF y(0, 0);
-                for (int k = 0; k < T; k++) y += hist[k] * h[k];
-                o.iq.push_back(y);
+                const auto& h = bank[(int)(pos * P + 0.5)];
+                float re = 0.0f, im = 0.0f;
+                for (int k = 0; k < T; k++) { re += w[2 * k] * h[k]; im += w[2 * k + 1] * h[k]; }
+                o.iq.emplace_back(re, im);
                 pos += step;
             }
             pos -= 1.0;

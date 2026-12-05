@@ -85,6 +85,7 @@ public:
     // Files only: the path and the length of the recording (0 = not a file)
     virtual std::string getFilePath() { return ""; }
     virtual double getDurationSec() { return 0.0; }
+    virtual long long droppedSamples() { return 0; }   // samples the radio lost (gaps in its stream), if it can tell
 
     // Current gain chosen by the software AGC in dB, or a negative value if not available
     virtual float getAutoGainDb() { return -1.0f; }
@@ -713,6 +714,7 @@ class SdrPlaySource : public IQSource {
     std::string serial;
     uint32_t openedRate = 0;
     int gainDb = -1;                    // -1 = hardware AGC
+    int lnaState = 0;                   // with a fixed gain: the LNA state (0 = the most gain; more = attenuation)
     std::map<std::string, int> hwOptions;
     bool wantRunning = false;           // the user pressed play (and not stop)
 
@@ -721,6 +723,9 @@ class SdrPlaySource : public IQSource {
     std::atomic<bool> deviceLost{false};
     std::atomic<bool> reconnecting{false};
     std::atomic<long long> lastStreamMs{0};
+    std::atomic<long long> dropped{0};      // samples missing in the stream (its sample numbers jumped)
+    unsigned int nextSampleNum = 0;
+    bool haveSampleNum = false;
     // Retune bookkeeping for samplesCenterHz(): the frequency asked for, and the one of the
     // samples in the ring (switched by the stream callback at the first packet after the change)
     std::atomic<long long> requestedRf{100000000};
@@ -743,6 +748,12 @@ class SdrPlaySource : public IQSource {
     static void StreamCallback(short *xi, short *xq, sdrplay_api_StreamCbParamsT *params, unsigned int numSamples, unsigned int reset, void *cbContext) {
         SdrPlaySource* self = (SdrPlaySource*)cbContext; if (!self->running) return;
         self->lastStreamMs = nowMs();
+        if (params) {   // the API numbers the samples: a jump is samples lost (USB, a busy computer)
+            if (self->haveSampleNum && !reset && params->firstSampleNum != self->nextSampleNum)
+                self->dropped += (long long)(unsigned int)(params->firstSampleNum - self->nextSampleNum);
+            self->nextSampleNum = params->firstSampleNum + numSamples;
+            self->haveSampleNum = true;
+        }
         const double scale = 1.0 / 32768.0;
         auto& buf = self->cbBuf;
         buf.resize(numSamples);
@@ -856,6 +867,7 @@ class SdrPlaySource : public IQSource {
         overloaded = false;
         deviceLost = false;
         lastStreamMs = nowMs();
+        haveSampleNum = false;
         memset(&cbFns, 0, sizeof(cbFns)); cbFns.StreamACbFn = StreamCallback; cbFns.EventCbFn = EventCallback;
         if (sdrplay_api_Init(currentDevice.dev, &cbFns, this) == sdrplay_api_Success) { isInitialized = true; running = true; }
     }
@@ -875,9 +887,10 @@ class SdrPlaySource : public IQSource {
             }
         } else {
             deviceParams->rxChannelA->ctrlParams.agc.enable = sdrplay_api_AGC_DISABLE;
-            int reduction = (50 - gainDb); if (reduction < 0) reduction = 0; if (reduction > 59) reduction = 59;
+            // IF gain reduction: the API takes 20 .. 59 dB
+            int reduction = (50 - gainDb); if (reduction < 20) reduction = 20; if (reduction > 59) reduction = 59;
             deviceParams->rxChannelA->tunerParams.gain.gRdB = reduction;
-            deviceParams->rxChannelA->tunerParams.gain.LNAstate = 0;
+            deviceParams->rxChannelA->tunerParams.gain.LNAstate = (unsigned char)lnaState;
             if (running) sdrplay_api_Update(currentDevice.dev, sdrplay_api_Tuner_A, (sdrplay_api_ReasonForUpdateT)(sdrplay_api_Update_Ctrl_Agc | sdrplay_api_Update_Tuner_Gr), sdrplay_api_Update_Ext1_None);
         }
     }
@@ -1005,6 +1018,7 @@ public:
     }
     int read(Complex* buffer, int count) override { return ringBuffer.pop(buffer, count); }
     double getSampleRate() override { return sampleRate; }
+    long long droppedSamples() override { return dropped.load(); }
     bool isHardware() override { return true; }
     // The API reports overload only as on/off; 1.0 makes the UI show its overload warning
     float getOverloadFraction() override { return overloaded ? 1.0f : 0.0f; }
@@ -1043,6 +1057,11 @@ private:
     // Guard against editing an uninitialised structure
     if (!deviceParams) return;
 
+    if (name == "lna_state") {   // the LNA state used with a fixed gain (strong signals: overload without it)
+        lnaState = std::clamp(value, 0, 27);
+        if (gainDb != -1) applyGainLocked();
+        return;
+    }
     if (name == "ppm") {   // frequency correction of the reference oscillator
         deviceParams->devParams->ppm = (double)value;
         if (running) sdrplay_api_Update(currentDevice.dev, sdrplay_api_Tuner_A, sdrplay_api_Update_Dev_Ppm, sdrplay_api_Update_Ext1_None);
