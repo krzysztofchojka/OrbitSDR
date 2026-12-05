@@ -1,8 +1,8 @@
 ; Inno Setup script for OrbitSDR (Windows x64 or ARM64)
 ; Build from the repository root after scripts/build_mingw.sh has produced orbitsdr.exe and the DLLs:
-;   ISCC.exe /DAppVersion=1.0.0 packaging\orbitsdr.iss
-;   ISCC.exe /DAppVersion=1.0.0 /DArch=arm64 packaging\orbitsdr.iss   (Windows on ARM)
-; All paths below are relative to THIS file (packaging\), hence the "..\".
+;   ISCC.exe /DAppVersion=1.0.0 scripts\packaging\orbitsdr.iss
+;   ISCC.exe /DAppVersion=1.0.0 /DArch=arm64 scripts\packaging\orbitsdr.iss   (Windows on ARM)
+; All paths below are relative to THIS file (scripts\packaging\), hence the "..\..\".
 
 #ifndef AppVersion
   #define AppVersion "0.0.0"
@@ -33,9 +33,9 @@ DefaultDirName={autopf}\OrbitSDR
 DefaultGroupName=OrbitSDR
 DisableProgramGroupPage=yes
 UninstallDisplayIcon={app}\orbitsdr.exe
-SetupIconFile=..\assets\icon.ico
-LicenseFile=..\LICENSE
-OutputDir=..\installer_output
+SetupIconFile=..\..\assets\icon.ico
+LicenseFile=..\..\LICENSE
+OutputDir=..\..\installer_output
 OutputBaseFilename=OrbitSDR_{#FileTag}_windows_{#Arch}_setup
 Compression=lzma2
 SolidCompression=yes
@@ -53,12 +53,12 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
-Source: "..\orbitsdr.exe";    DestDir: "{app}"; Flags: ignoreversion
-Source: "..\*.dll";           DestDir: "{app}"; Flags: ignoreversion
-Source: "..\assets\bandplan.json"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\assets\pipelines\*.json"; DestDir: "{app}\pipelines"; Flags: ignoreversion
-Source: "..\assets\orbitsdr.ini"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\assets\icon.png"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "..\..\orbitsdr.exe";    DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\*.dll";           DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\assets\bandplan.json"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\assets\pipelines\*.json"; DestDir: "{app}\pipelines"; Flags: ignoreversion
+Source: "..\..\assets\orbitsdr.ini"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\assets\icon.png"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 
 [Icons]
 Name: "{group}\OrbitSDR";           Filename: "{app}\orbitsdr.exe"; WorkingDir: "{app}"

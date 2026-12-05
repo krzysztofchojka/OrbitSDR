@@ -1,4 +1,7 @@
 #!/bin/bash
+# Linux / macOS build: ./scripts/build.sh [--disable-sdrplay] [--no-vocoder] [--disable-digital]
+# Runs from the repository root, wherever it is started from.
+cd "$(dirname "$0")/.." || exit 1
 
 # --- CONFIG ---
 SRC_DIR="src"

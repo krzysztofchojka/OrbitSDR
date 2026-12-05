@@ -40,7 +40,7 @@ class PipelineEditor {
     sf::Vector2f pan {0.0f, 0.0f};
     int selected = -1;
 
-    enum class Drag { None, Node, Pan, Link, Value, Palette };
+    enum class Drag { None, Node, Pan, Link, Value, Palette, Resize };
     std::string dragType;             // Palette: the block being dragged in
     Drag drag = Drag::None;
     int dragNode = -1, dragOut = 0, dragParam = -1;
@@ -120,7 +120,7 @@ class PipelineEditor {
 
     Geom geom(const Block& b) const {
         Geom g;
-        const sf::Vector2f vs = b.viewSize();
+        const sf::Vector2f vs = b.shownViewSize();
         const float w = std::max(210.0f, vs.x + 16.0f);
         const sf::Vector2f o = origin();
         const float x = o.x + b.x, y = o.y + b.y;
@@ -472,7 +472,13 @@ private:
     }
 
     // what is under the mouse
-    struct Hit { int node = -1; int kind = 0; int idx = -1; };   // kind: 1 head 2 in-port 3 out-port 4 param 5 button 6 body
+    struct Hit { int node = -1; int kind = 0; int idx = -1; };   // kind: 1 head 2 in-port 3 out-port 4 param 5 button 6 body 7 view's resize corner
+    static constexpr float GRIP = 12.0f;   // the corner of a view that resizes it
+    static bool onGrip(const Geom& g, sf::Vector2f m) {
+        if (g.view.size.x <= 0) return false;
+        const sf::Vector2f c = g.view.position + g.view.size;
+        return m.x <= c.x + 3 && m.y <= c.y + 3 && m.x >= c.x - GRIP && m.y >= c.y - GRIP && (c.x - m.x) + (c.y - m.y) <= GRIP + 3;
+    }
     Hit hitTest(sf::Vector2f m) {
         Hit h;
         for (auto it = pipe.nodes.rbegin(); it != pipe.nodes.rend(); ++it) {
@@ -482,6 +488,7 @@ private:
                 if (std::hypot(m.x - g.ins[i].x, m.y - g.ins[i].y) < 9) return {b.id, 2, (int)i};
             for (size_t i = 0; i < g.outs.size(); i++)
                 if (std::hypot(m.x - g.outs[i].x, m.y - g.outs[i].y) < 9) return {b.id, 3, (int)i};
+            if (onGrip(g, m)) return {b.id, 7, -1};
             if (!g.box.contains(m)) continue;
             if (g.head.contains(m)) return {b.id, 1, -1};
             for (size_t i = 0; i < g.params.size(); i++) if (g.params[i].contains(m)) return {b.id, 4, (int)i};
@@ -832,6 +839,17 @@ public:
             }
             if (drag == Drag::Node) {
                 if (Block* b = pipe.find(dragNode)) { b->x = mouseC.x - origin().x - dragOffset.x; b->y = mouseC.y - origin().y - dragOffset.y; markDirty(); }
+            } else if (drag == Drag::Resize) {
+                // the view's corner follows the mouse (Shift: the block's own proportions)
+                if (Block* b = pipe.find(dragNode)) {
+                    const sf::FloatRect v = geom(*b).view;
+                    float w = std::clamp(mouseC.x - dragOffset.x - v.position.x, 120.0f, 2400.0f);
+                    float h = std::clamp(mouseC.y - dragOffset.y - v.position.y, 50.0f, 1600.0f);
+                    const sf::Vector2f own = b->viewSize();
+                    if (sf::Keyboard::isKeyPressed(sf::Keyboard::Key::LShift) && own.x > 0) h = std::max(50.0f, w * own.y / own.x);
+                    b->viewW = std::round(w); b->viewH = std::round(h);
+                    markDirty();
+                }
             } else if (drag == Drag::Pan) {
                 pan += (mouse - dragStart) / zoom; dragStart = mouse;
             } else if (drag == Drag::Palette) {
@@ -1039,6 +1057,10 @@ public:
             case 5:
                 if (left) b->onButton(h.idx);
                 return true;
+            case 7:   // the view's corner: drag to resize it, right-click: its own size again
+                if (left) { drag = Drag::Resize; dragNode = b->id; dragOffset = mc - (g.view.position + g.view.size); }
+                else if (right) { b->viewW = b->viewH = 0.0f; markDirty(); }
+                return true;
             default:
                 if (left) { drag = Drag::Node; dragNode = b->id; dragOffset = {mc.x - g.box.position.x, mc.y - g.box.position.y}; }
                 return true;
@@ -1199,7 +1221,16 @@ public:
                 const auto bt = b.buttons();
                 for (size_t i = 0; i < bt.size() && i < g.buttons.size(); i++)
                     button(d, g.buttons[i], bt[i], hover.node == b.id && hover.kind == 5 && hover.idx == (int)i);
-                if (g.view.size.x > 0) b.drawView(d, g.view);
+                if (g.view.size.x > 0) {
+                    b.drawView(d, g.view);
+                    // the corner that resizes the view: a small triangle, brighter under the mouse
+                    const sf::Vector2f c = g.view.position + g.view.size;
+                    const bool hot = (hover.node == b.id && hover.kind == 7) || (drag == Drag::Resize && dragNode == b.id);
+                    const sf::Color gc = hot ? sf::Color(255, 255, 255, 230) : sf::Color(170, 175, 190, 140);
+                    sf::VertexArray tri(sf::PrimitiveType::Triangles, 3);
+                    tri[0] = sf::Vertex{c, gc}; tri[1] = sf::Vertex{{c.x - GRIP, c.y}, gc}; tri[2] = sf::Vertex{{c.x, c.y - GRIP}, gc};
+                    w.draw(tri);
+                }
                 for (size_t i = 0; i < g.ins.size(); i++) {
                     // growing inputs (Scope): each input dot in its trace's colour
                     const sf::Color cc = channelColor((int)i);

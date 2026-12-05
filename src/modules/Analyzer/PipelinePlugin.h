@@ -1,7 +1,7 @@
 #pragma once
 // =====================================================================
 //  Plugin (native): a block whose work is a shared library (.dll / .so /
-//  .dylib) written against sdk/orbitsdr_plugin.h - a C ABI, like GNU
+//  .dylib) written against src/sdk/orbitsdr_plugin.h - a C ABI, like GNU
 //  Radio's out-of-tree modules but without rebuilding anything. Included
 //  from Pipeline.h (inside namespace pl); the loader headers (windows.h /
 //  dlfcn.h) and the ABI header are included at its top.

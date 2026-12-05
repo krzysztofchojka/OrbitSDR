@@ -2033,6 +2033,16 @@ parameters (key, default, range).
 | key | parameter | default | range / choices |
 |---|---|---|---|
 | `range` | Range | 60 dB | 10 .. 140 dB |
+| `speed` | Speed (0: every FFT) | 30 lines/s | 0 .. 2000 lines/s |
+| `fft` | FFT size | 1 | 0 = 256, 1 = 512, 2 = 1024, 3 = 2048, 4 = 4096, 5 = 8192 |
+| `hist` | History | 160 lines | 40 .. 1200 lines |
+| `comb` | Lines from FFTs | 0 | 0 = average, 1 = max (keeps short bursts) |
+
+One line is all the FFTs in 1/speed seconds, averaged (less noise) or their maximum (a short
+burst stays visible when the waterfall moves slowly). The status line shows how many seconds are
+on screen. Any block with a view (Waterfall, Scope, Spectrum ...) can be resized by dragging the
+small triangle in its view's bottom-right corner (Shift: keep its proportions); right-click the
+triangle for its own size again. The size is saved in the chain (`"vw"`, `"vh"`).
 
 #### Constellation / XY  (`constel`)
 
@@ -2548,7 +2558,7 @@ demodulator** (discriminator, matched filter, Gardner clock recovery and decisio
 ### Native plugins
 
 A block can be a shared library (`.dll`, `.so`, `.dylib`) written in C, C++, Rust ... against
-`sdk/orbitsdr_plugin.h`: one exported function, `orbitsdr_plugin()`, returns a table with the
+`src/sdk/orbitsdr_plugin.h`: one exported function, `orbitsdr_plugin()`, returns a table with the
 block's name, its inputs and outputs (I/Q, real, bits, frames; up to 4 each), up to 8 named
 parameters with defaults, and `create` / `destroy` / `set_param` / `reset` / `process`.
 `process()` gets each input's samples for the pass (with their rate, frequency tag and burst
@@ -2556,8 +2566,8 @@ flag) and hands its results back through the host's `out_iq` / `out_real` / `out
 `out_frame`, `set_rate`, `log`, `status`.
 
 ```
-gcc -O2 -shared -fPIC -Isdk -o power_squelch.so sdk/examples/power_squelch.c -lm     (Linux)
-gcc -O2 -shared -Isdk -o power_squelch.dll sdk/examples/power_squelch.c               (Windows)
+gcc -O2 -shared -fPIC -Isrc/sdk -o power_squelch.so src/sdk/examples/power_squelch.c -lm     (Linux)
+gcc -O2 -shared -Isrc/sdk -o power_squelch.dll src/sdk/examples/power_squelch.c               (Windows)
 ```
 
 Put the library into the `plugins` folder next to `pipelines.json` (or give the full path), add

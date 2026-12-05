@@ -1297,33 +1297,66 @@ public:
 };
 
 class WaterfallBlock : public Block {
+    // Each line on screen is the power of all the FFTs in 1/speed seconds (averaged, or the
+    // strongest of them: a short burst stays visible when the waterfall moves slowly)
     std::vector<Complex> buf; std::vector<std::vector<float>> rows; bool iq = true; double rate = 0;
+    std::vector<double> acc; size_t accFfts = 0, accSamples = 0, N = 512; std::vector<double> win;
     std::unique_ptr<sf::Texture> texp;   // lazy: constructing one opens a GL context (X11 on Linux), so headless runs must never make one
     sf::Texture& tex() { if (!texp) texp = std::make_unique<sf::Texture>(); return *texp; }
-    bool dirty = true; static constexpr size_t N = 512, ROWS = 160;
+    bool dirty = true;
+    size_t histRows() const { return (size_t)num("hist"); }
 public:
     WaterfallBlock() { type = "waterfall"; title = "Waterfall"; category = "Displays"; ins = {{"in", PT::Any}};
-                       addNum("range", "Range", 60, 10, 140, 5, "dB"); }
+                       addNum("range", "Range", 60, 10, 140, 5, "dB");
+                       addNum("speed", "Speed (0: every FFT)", 30, 0, 2000, 1, "lines/s");
+                       addChoice("fft", "FFT size", {"256", "512", "1024", "2048", "4096", "8192"}, 1);
+                       addNum("hist", "History", 160, 40, 1200, 20, "lines");
+                       addChoice("comb", "Lines from FFTs", {"average", "max (keeps short bursts)"}); }
     sf::Vector2f viewSize() const override { return {380.0f, 180.0f}; }
+    std::string status() const override {
+        if (rate <= 0) return "";
+        const double perLine = std::max((double)N, num("speed") > 0 ? rate / num("speed") : (double)N);
+        char b[96];
+        std::snprintf(b, sizeof(b), "%.1f lines/s, %.3g s on screen, %.0f Hz/bin", rate / perLine, histRows() * perLine / rate, rate / N);
+        return b;
+    }
     void process(const std::vector<const Stream*>& in) override {
         if (!in[0] || in[0]->rate <= 0) return;
+        const size_t n = (size_t)256 << choice("fft");
+        if (in[0]->rate != rate || n != N || win.size() != n) {   // a new FFT size or rate: start over
+            N = n; buf.clear(); rows.clear(); acc.assign(N, 0.0); accFfts = accSamples = 0;
+            win.resize(N); for (size_t k = 0; k < N; k++) win[k] = 0.5 - 0.5 * std::cos(2 * PI_D * k / (N - 1));
+        }
         iq = in[0]->type == PT::IQ; rate = in[0]->rate;
+        const double perLine = num("speed") > 0 ? rate / num("speed") : 0.0;   // samples in one line
+        const bool peak = choice("comb") == 1;
         for (size_t i = 0; i < in[0]->size(); i++) {
             buf.emplace_back(iq ? Complex(in[0]->iq[i].real(), in[0]->iq[i].imag()) : Complex(in[0]->re[i], 0));
             if (buf.size() < N) continue;
-            for (size_t k = 0; k < N; k++) buf[k] *= 0.5 - 0.5 * std::cos(2 * PI_D * k / (N - 1));
+            for (size_t k = 0; k < N; k++) buf[k] *= win[k];
             fft(buf);
+            for (size_t k = 0; k < N; k++) { const double p = std::norm(buf[k]); acc[k] = peak ? std::max(acc[k], p) : acc[k] + p; }
+            accFfts++; accSamples += N; buf.clear();
+            if ((double)accSamples < perLine) continue;
+            // at most 1024 columns: wider FFTs keep the strongest bin of each group (a narrow carrier stays)
             std::vector<float> row;
-            for (size_t k = iq ? 0 : N / 2; k < N; k++) row.push_back((float)(10 * std::log10(std::norm(buf[(k + N / 2) % N]) + 1e-20)));
-            rows.push_back(row); if (rows.size() > ROWS) rows.erase(rows.begin());
-            buf.clear(); dirty = true;
+            const double div = peak ? 1.0 : (double)accFfts;
+            const size_t k0 = iq ? 0 : N / 2, bins = N - k0, group = std::max<size_t>(1, bins / 1024);
+            for (size_t k = k0; k < N; k += group) {
+                double m = 0.0;
+                for (size_t j = k; j < k + group && j < N; j++) m = std::max(m, acc[(j + N / 2) % N]);
+                row.push_back((float)(10 * std::log10(m / div + 1e-20)));
+            }
+            rows.push_back(std::move(row));
+            while (rows.size() > histRows()) rows.erase(rows.begin());
+            std::fill(acc.begin(), acc.end(), 0.0); accFfts = accSamples = 0; dirty = true;
         }
     }
     void drawView(const Draw& d, const sf::FloatRect& r) override {
         d.rect(r, sf::Color(0, 0, 0), sf::Color(50, 50, 58));
         if (rows.empty()) return;
         if (dirty) {
-            const size_t W = rows.back().size();
+            const size_t W = rows.back().size(), ROWS = std::max(histRows(), rows.size());
             float hi = -1e30f; for (const auto& rw : rows) for (float v : rw) hi = std::max(hi, v);
             const float lo = hi - (float)num("range");
             std::vector<uint8_t> px(W * ROWS * 4, 0);

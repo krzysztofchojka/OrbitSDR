@@ -4,7 +4,7 @@
 //  Satellite catalog: TLE groups, favourites, user TLEs, transmitters.
 //
 //  Sources (first that is configured):
-//   1. the OrbitSDR API proxy (server/orbitsdr-api.php) from orbitsdr.ini:
+//   1. the OrbitSDR API proxy (scripts/server/orbitsdr-api.php) from orbitsdr.ini:
 //        api_url = https://example.com/orbitsdr-api.php
 //        api_key = ORBITSDR_APP   (the default, public on purpose)
 //   2. CelesTrak (TLE) and SatNOGS DB (transmitters) directly.

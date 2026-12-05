@@ -27,6 +27,8 @@ Get the latest build from the **[Releases page](https://github.com/krzysztofchoj
 | **Linux x64** | `OrbitSDR_vX.Y.Z_linux_amd64.deb` or `.tar.gz` | Ubuntu 24.04 and newer (and other distributions with glibc 2.39+). |
 | **Linux ARM64** | `OrbitSDR_vX.Y.Z_linux_arm64.deb` or `.tar.gz` | Raspberry Pi 4/5 (64-bit Raspberry Pi OS Bookworm), other ARM boards. |
 
+**Preview builds** with the newest features (marked *Pre-release*, e.g. `v0.3.0-beta.1`) are on the [Releases page](https://github.com/krzysztofchojka/OrbitSDR/releases) too, above the stable ones.
+
 Development builds of every commit are in the [Actions](https://github.com/krzysztofchojka/OrbitSDR/actions) tab (you need a GitHub account to download them).
 
 ### First launch on macOS
@@ -100,7 +102,7 @@ Decoded messages are logged in the settings folder (`digitalvoice.log`, `ism.log
   - transmitters from the SatNOGS DB with **Track freq** (tune once) or **Track Doppler** (follow the pass). You choose the receiver (tab) and what is tuned: its tuner or a decoder's channel (a chosen decoder, or automatically the one the transmitter needs). Tracking keeps working while another tab is shown, so SSTV from the ISS decodes while you listen to something else. Manual fine tuning during tracking is kept as an offset,
   - TLEs are cached for offline use: refreshed after 24 hours, marked stale after 4 days.
 
-- **Signal pipelines (`+ Pipeline`):** a node editor for your own decoders, in the spirit of GNU Radio Companion, with every block's output visible live. A chain can be a decoder of its own: a Tune block (its frequency, Doppler from the satellite tracker), a Message log, positions on the map. It talks to the outside world over UDP, TCP, ZeroMQ (GNU Radio's ZMQ blocks), KISS TCP (APRSIS32, Xastir), MQTT (Home Assistant) and JSON lines, and reads recordings (WAV, SigMF, raw cf32 / cs16 / cs8 / cu8). Error correction for any code: Viterbi (any K, rate, puncturing), Reed-Solomon (any n, k), BCH, Golay. Logic goes into Lua scripts (with `dsp.*` functions in C), heavy DSP into native plugins (`sdk/orbitsdr_plugin.h`), repeated parts into subchains. Guide: [docs/pipeline.md](docs/pipeline.md).
+- **Signal pipelines (`+ Pipeline`):** a node editor for your own decoders, in the spirit of GNU Radio Companion, with every block's output visible live. A chain can be a decoder of its own: a Tune block (its frequency, Doppler from the satellite tracker), a Message log, positions on the map. It talks to the outside world over UDP, TCP, ZeroMQ (GNU Radio's ZMQ blocks), KISS TCP (APRSIS32, Xastir), MQTT (Home Assistant) and JSON lines, and reads recordings (WAV, SigMF, raw cf32 / cs16 / cs8 / cu8). Error correction for any code: Viterbi (any K, rate, puncturing), Reed-Solomon (any n, k), BCH, Golay. Logic goes into Lua scripts (with `dsp.*` functions in C), heavy DSP into native plugins (`src/sdk/orbitsdr_plugin.h`), repeated parts into subchains. Guide: [docs/pipeline.md](docs/pipeline.md).
 - **Headless mode:** `orbitsdr --run CHAIN --source rtlsdr --freq ... --chan-width ...` runs a pipeline without the window (a Raspberry Pi at the antenna); `orbitsdr --test tests/vectors` runs the test vectors (also in CI).
 
 <details>
@@ -127,7 +129,7 @@ Bug reports, recordings of signals that don't decode, and feature requests are v
 
 ## Satellite data and the OrbitSDR API
 
-The map downloads TLEs, transmitter lists and the world map through the OrbitSDR API, a small caching proxy ([`server/orbitsdr-api.php`](server/orbitsdr-api.php)), so [CelesTrak](https://celestrak.org) and the [SatNOGS DB](https://db.satnogs.org) see one polite client instead of every installation. When the proxy does not answer, OrbitSDR asks CelesTrak and SatNOGS directly. Everything is also cached in the settings folder (`tle/`).
+The map downloads TLEs, transmitter lists and the world map through the OrbitSDR API, a small caching proxy ([`scripts/server/orbitsdr-api.php`](scripts/server/orbitsdr-api.php)), so [CelesTrak](https://celestrak.org) and the [SatNOGS DB](https://db.satnogs.org) see one polite client instead of every installation. When the proxy does not answer, OrbitSDR asks CelesTrak and SatNOGS directly. Everything is also cached in the settings folder (`tle/`).
 
 The addresses are in [`orbitsdr.ini`](assets/orbitsdr.ini), shipped next to the program. To use your own proxy, put a copy in the settings folder (`%APPDATA%\OrbitSDR` on Windows, `~/.config/orbitsdr` on macOS / Linux). That copy wins:
 
@@ -137,7 +139,7 @@ api_key = ORBITSDR_APP
 map_url =
 ```
 
-The key `ORBITSDR_APP` is public on purpose (OrbitSDR is open source). It only marks requests as coming from OrbitSDR, and the proxy's cache and rate limit deal with abuse. See [`server/README.md`](server/README.md) to run your own proxy.
+The key `ORBITSDR_APP` is public on purpose (OrbitSDR is open source). It only marks requests as coming from OrbitSDR, and the proxy's cache and rate limit deal with abuse. See [`scripts/server/README.md`](scripts/server/README.md) to run your own proxy.
 
 ## Building from source
 
@@ -145,8 +147,8 @@ The key `ORBITSDR_APP` is public on purpose (OrbitSDR is open source). It only m
 
 ```sh
 brew install sfml librtlsdr
-chmod +x build.sh
-./build.sh            # SDRplay support included (add --disable-sdrplay to leave it out)
+chmod +x scripts/build.sh
+./scripts/build.sh            # SDRplay support included (add --disable-sdrplay to leave it out)
 ```
 
 ### Linux (Ubuntu / Debian)
@@ -154,8 +156,8 @@ chmod +x build.sh
 ```sh
 sudo apt update
 sudo apt install build-essential libsfml-dev librtlsdr-dev zenity
-chmod +x build.sh
-./build.sh
+chmod +x scripts/build.sh
+./scripts/build.sh
 ```
 
 You need SFML **3.0**. If your distribution ships SFML 2.x, build SFML 3 from source.
@@ -196,7 +198,7 @@ The rtl_433 sources are not stored in this repository. The build scripts call `s
 
 ### DSDcc and mbevocoder (digital voice)
 
-[DSDcc](https://github.com/f4exb/dsdcc) (GPL v3, with OrbitSDR's additions, see `deps/dsdcc/README.md`) and the decoder part of [mbevocoder](https://github.com/srcejon/mbevocoder) (GPL v3, the AMBE / IMBE codecs that SDRangel 8.2 uses, see `deps/mbevocoder/README.md`) are kept in `deps/`. The build scripts call `scripts/dsdcc.sh`, which compiles them once into `.cache/`. The voice codecs (AMBE / IMBE) may be covered by patents in some countries: `./build.sh --no-vocoder` (or `ORBITSDR_NO_VOCODER=1` for any build script) leaves the codec out, the calls are then shown without speech. `--disable-digital` (`ORBITSDR_NO_DIGITAL=1`) leaves out digital voice entirely.
+[DSDcc](https://github.com/f4exb/dsdcc) (GPL v3, with OrbitSDR's additions, see `deps/dsdcc/README.md`) and the decoder part of [mbevocoder](https://github.com/srcejon/mbevocoder) (GPL v3, the AMBE / IMBE codecs that SDRangel 8.2 uses, see `deps/mbevocoder/README.md`) are kept in `deps/`. The build scripts call `scripts/dsdcc.sh`, which compiles them once into `.cache/`. The voice codecs (AMBE / IMBE) may be covered by patents in some countries: `./scripts/build.sh --no-vocoder` (or `ORBITSDR_NO_VOCODER=1` for any build script) leaves the codec out, the calls are then shown without speech. `--disable-digital` (`ORBITSDR_NO_DIGITAL=1`) leaves out digital voice entirely.
 
 ## License and credits
 

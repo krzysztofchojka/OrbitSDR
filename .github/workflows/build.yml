@@ -80,7 +80,7 @@ jobs:
           if (-not (Test-Path $iscc)) {
             choco install innosetup -y --no-progress
           }
-          & $iscc "/DAppVersion=$env:VERSION" "/DFileTag=$env:FILE_TAG" packaging\orbitsdr.iss
+          & $iscc "/DAppVersion=$env:VERSION" "/DFileTag=$env:FILE_TAG" scripts\packaging\orbitsdr.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-ChildItem installer_output
 
@@ -201,7 +201,7 @@ jobs:
           if (-not (Test-Path $iscc)) {
             choco install innosetup -y --no-progress
           }
-          & $iscc "/DAppVersion=$env:VERSION" "/DFileTag=$env:FILE_TAG" "/DArch=arm64" packaging\orbitsdr.iss
+          & $iscc "/DAppVersion=$env:VERSION" "/DFileTag=$env:FILE_TAG" "/DArch=arm64" scripts\packaging\orbitsdr.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-ChildItem installer_output
 
@@ -299,13 +299,13 @@ jobs:
 
       - name: Compile OrbitSDR
         run: |
-          chmod +x build.sh
+          chmod +x scripts/build.sh
           SFML_PATH="$GITHUB_WORKSPACE/sfml"
           SDR_INC="$GITHUB_WORKSPACE/deps/sdrplay/include"
           export CXXFLAGS="-I$SFML_PATH/include -I$SDR_INC"
           export LDFLAGS='-Wl,-rpath,$ORIGIN/libs'
           export LIBS="-L$SFML_PATH/lib -lsfml-graphics -lsfml-window -lsfml-system -ldl -lpthread -lm -lrtlsdr"
-          ./build.sh --enable-sdrplay
+          ./scripts/build.sh --enable-sdrplay
           file orbitsdr
 
       - name: Pipeline test vectors
@@ -351,8 +351,8 @@ jobs:
 
       - name: Create .deb package
         run: |
-          chmod +x packaging/build_deb.sh
-          ./packaging/build_deb.sh OrbitSDR_Linux "${{ matrix.arch }}" "$VERSION" "OrbitSDR_${FILE_TAG}_linux_${{ matrix.arch }}.deb"
+          chmod +x scripts/packaging/build_deb.sh
+          ./scripts/packaging/build_deb.sh OrbitSDR_Linux "${{ matrix.arch }}" "$VERSION" "OrbitSDR_${FILE_TAG}_linux_${{ matrix.arch }}.deb"
 
       - name: Upload Linux artifacts
         uses: actions/upload-artifact@v4
@@ -390,11 +390,11 @@ jobs:
 
       - name: Compile OrbitSDR
         run: |
-          chmod +x build.sh
+          chmod +x scripts/build.sh
           SDR_INC="$GITHUB_WORKSPACE/deps/sdrplay/include"
           export CXXFLAGS="-I$SDR_INC -mmacosx-version-min=15.0"
           export LDFLAGS="-L/opt/homebrew/lib -mmacosx-version-min=15.0 -Wl,-headerpad_max_install_names"
-          ./build.sh --enable-sdrplay
+          ./scripts/build.sh --enable-sdrplay
 
       - name: Determine version
         run: |
@@ -525,8 +525,11 @@ jobs:
       - name: List release files
         run: ls -la dist
 
+      # A tag with a suffix (v0.3.0-beta.1, -rc.1 ...) is a Preview build: a pre-release, not "latest"
       - uses: softprops/action-gh-release@v2
         with:
           files: dist/*
+          name: ${{ contains(github.ref_name, '-') && format('OrbitSDR {0} (Preview build)', github.ref_name) || format('OrbitSDR {0}', github.ref_name) }}
+          body: ${{ contains(github.ref_name, '-') && 'Preview build with the newest features, not yet a stable release. Expect rough edges and report problems in Issues.' || '' }}
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, '-') }}

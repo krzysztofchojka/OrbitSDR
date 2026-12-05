@@ -36,7 +36,7 @@
 #include "PipelineNet.h"               // sockets, ZeroMQ / MQTT / KISS framing (the I/O blocks, PipelineIO.h)
 #include "../Core/AprsPosition.h"      // Position to map: APRS positions (and PositionBus)
 #include "../Core/ModuleLog.h"         // Message log: a decoder's log file
-#include "../../../sdk/orbitsdr_plugin.h"   // Plugin (native): the C ABI of plugins (PipelinePlugin.h)
+#include "../../sdk/orbitsdr_plugin.h"   // Plugin (native): the C ABI of plugins (PipelinePlugin.h)
 #ifdef _WIN32
 #include <windows.h>                   // LoadLibrary (after winsock2.h, PipelineNet.h)
 #else
@@ -274,6 +274,12 @@ public:
     virtual std::vector<std::string> buttons() const { return {}; }
     virtual void onButton(int /*i*/) {}
     virtual sf::Vector2f viewSize() const { return {0.0f, 0.0f}; }
+    // the view's size as the user dragged its corner (0: the block's own); saved in the chain
+    float viewW = 0.0f, viewH = 0.0f;
+    sf::Vector2f shownViewSize() const {
+        const sf::Vector2f v = viewSize();
+        return v.x > 0 && viewW > 0 && viewH > 0 ? sf::Vector2f(viewW, viewH) : v;
+    }
     virtual void drawView(const Draw& /*d*/, const sf::FloatRect& /*r*/) {}
 
     Param& addNum(const std::string& key, const std::string& label, double v, double lo, double hi, double step, const std::string& unit, int dec = 0) {
@@ -1373,7 +1379,7 @@ public:
 
 #include "PipelineTelemetry.h" // packets by a length field, telemetry fields of a frame
 #include "PipelineIO.h"        // files and the network: sources, sinks, message log, position to map
-#include "PipelinePlugin.h"    // Plugin (native): a block in a .dll / .so (sdk/orbitsdr_plugin.h)
+#include "PipelinePlugin.h"    // Plugin (native): a block in a .dll / .so (src/sdk/orbitsdr_plugin.h)
 #include "PipelineFec.h"       // general FEC: Viterbi (any K / rate / puncturing), RS (any n, k), BCH, Golay, interleaver, BER
 #include "PipelineDsp2.h"      // Resample I/Q, Channel (xlating FIR), FLL band-edge, equalizer, GFSK demodulator
 #include "PipelineNotes.h"     // Comment: a note on the canvas (how a chain is used)
@@ -2205,7 +2211,9 @@ public:
         for (size_t i = 0; i < nodes.size(); i++) {
             const Block& b = *nodes[i];
             o += p2 + "{\"id\": " + std::to_string(b.id) + ", \"type\": " + jsonStr(b.type) + ", \"x\": " + jsonNum(std::round(b.x)) +
-                 ", \"y\": " + jsonNum(std::round(b.y)) + ", \"params\": {";
+                 ", \"y\": " + jsonNum(std::round(b.y)) +
+                 (b.viewW > 0 && b.viewH > 0 ? ", \"vw\": " + jsonNum(std::round(b.viewW)) + ", \"vh\": " + jsonNum(std::round(b.viewH)) : std::string()) +
+                 ", \"params\": {";
             for (size_t k = 0; k < b.params.size(); k++) {
                 const Param& p = b.params[k];
                 o += (k ? ", " : "") + jsonStr(p.key) + ": " + (p.kind == Param::Text ? jsonStr(p.text) : jsonNum(p.v));
@@ -2243,6 +2251,7 @@ public:
             if (!b) continue;   // unknown block (newer version): skipped
             b->id = (int)jn.getNumber("id", 0);
             b->x = (float)jn.getNumber("x", 40); b->y = (float)jn.getNumber("y", 60);
+            b->viewW = (float)jn.getNumber("vw", 0); b->viewH = (float)jn.getNumber("vh", 0);
             b->audio = &audio;
             if (const orbit::JsonValue* ps = jn.get("params")) {
                 for (auto& p : b->params) {

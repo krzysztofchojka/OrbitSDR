@@ -1134,7 +1134,7 @@ std::mutex SdrPlaySource::apiMtx;
 class SdrPlaySource : public IQSource {
 public: 
     static std::vector<SDRDeviceItem> getDeviceList() { return {}; }
-    bool open(std::string id, uint32_t r = 0) override { showPopup("Feature Not Available", "Run ./build.sh and enable SDRPlay."); return false; } void close() override {} void start() override {} void stop() override {} int read(Complex* b, int c) override { return 0; } double getSampleRate() override { return 2000000; } bool isHardware() override { return true; } 
+    bool open(std::string id, uint32_t r = 0) override { showPopup("Feature Not Available", "Run ./scripts/build.sh and enable SDRPlay."); return false; } void close() override {} void start() override {} void stop() override {} int read(Complex* b, int c) override { return 0; } double getSampleRate() override { return 2000000; } bool isHardware() override { return true; } 
 };
 #endif
 // --- SOUND CARD / LINE-IN SOURCE ---
