@@ -524,12 +524,16 @@ jobs:
           merge-multiple: true
 
       - name: List release files
-        run: ls -la dist
+        run: ls -laR dist
 
       # A tag with a suffix (v0.3.0-beta.1, -rc.1 ...) is a Preview build: a pre-release, not "latest"
       - uses: softprops/action-gh-release@v2
         with:
-          files: dist/*
+          # the Windows installers keep their folder inside the artifact
+          files: |
+            dist/OrbitSDR_*
+            dist/installer_output/OrbitSDR_*
+          fail_on_unmatched_files: true
           name: ${{ contains(github.ref_name, '-') && format('OrbitSDR {0} (Preview build)', github.ref_name) || format('OrbitSDR {0}', github.ref_name) }}
           body: ${{ contains(github.ref_name, '-') && 'Preview build with the newest features, not yet a stable release. Expect rough edges and report problems in Issues.' || '' }}
           generate_release_notes: true
