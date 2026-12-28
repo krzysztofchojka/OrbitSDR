@@ -9,8 +9,8 @@
 
 OrbitSDR is a C++17 / SFML receiver that stays small and responsive while decoding several digital modes at once. Plug in an SDRplay or an RTL-SDR, enable a decoder, and it tunes its own channel to the right frequency. You can keep listening to something else in the meantime.
 
-- **Built for Apple Silicon (M1 and newer) and SDRplay.** That is the main development and test platform. No Homebrew or drivers needed for RTL-SDR, everything is bundled in the `.app`. For SDRPlay you have to install official [SDRPlay Api](https://sdrplay.com/hardware-api/).
-- **Thirteen decoders built in:** APRS, AIS, ACARS, VDL2, ADS-B, ISM sensors (rtl_433), RDS, SSTV, WEFAX, FT8 / FT4 / WSPR, CW (Morse), NAVTEX and DSC.
+- **Built for Apple Silicon (M1 and newer) and SDRplay.** That is the main development and test platform. No Homebrew or drivers needed for RTL-SDR, everything is bundled in the `.app`. For an SDRplay install the official [SDRplay API](https://www.sdrplay.com/downloads/), or use the built-in open source driver, [LibMiriSDR](#libmirisdr-sdrplay-receivers-without-the-api).
+- **Fifteen decoders built in:** APRS, AIS, ACARS, VDL2, ADS-B, digital voice (DMR, dPMR, D-STAR, YSF, NXDN, TETRA downlink), Meshtastic / MeshCore, ISM sensors (rtl_433), RDS, SSTV, WEFAX, FT8 / FT4 / WSPR, CW (Morse), NAVTEX and DSC. For anything else, build your own with [signal pipelines](docs/pipeline.md).
 - **Several receivers at once, in tabs.** "+ Add receiver" below the top bar opens another tab with its own source (a second RTL-SDR, an SDRplay, rtl_tcp, a file ...), waterfall, settings and decoders, e.g. APRS on 2 m in one tab and ADS-B on 1090 MHz in another. The tabs not shown keep receiving and decoding (no waterfall is drawn for them). The speaker icon on each tab switches that receiver's sound on or off, so e.g. FM broadcast from one radio can play in the background while you watch another; the sounds of several tabs are mixed. Each tab can also play on its own output device (**Audio Output** in the sidebar), e.g. RX1 on the speakers and RX2 on headphones or a virtual cable (VB-Cable, BlackHole) into another program. The tabs and their sources are restored at the next start.
 - **Several decoders at once, each on its own channel.** Decode AIS and APRS, watch the 433 MHz sensors and listen to FM radio at the same time, all within one bandwidth. Every running decoder has a tab above the decoder panel; the decoders run in their own thread, so the audio never waits for them.
 - **Tested on real signals:** ships in harbours, weather stations and car tyre sensors in the city, APRS, SSTV, HF radiofax and RDS.
@@ -51,17 +51,31 @@ xattr -dr com.apple.quarantine /Applications/OrbitSDR.app
 
 | Source | Details |
 |---|---|
-| **SDRplay** (RSP1A, RSP2, RSPdx, RSPduo...) | Antenna port selection, notch filters, Bias-T. Requires the [SDRplay API service](https://www.sdrplay.com/downloads/). |
+| **SDRPlay (API)** (RSP1A, RSP2, RSPdx, RSPduo...) | Antenna port selection, notch filters, Bias-T. Requires the [SDRplay API service](https://www.sdrplay.com/downloads/). |
+| **LibMiriSDR (SDRPlay)** | The same receivers and their clones (RSP1, RSP1A, RSP1B, RSP2, RSPdx, RSPdx-R2, RSPduo, nRSP-ST over USB) with an open source driver, nothing to install. [Details](#libmirisdr-sdrplay-receivers-without-the-api). |
 | **RTL-SDR** | Standard and Direct Sampling (HF) modes, Bias-T, frequency correction (ppm). |
 | **rtl_tcp** | Network RTL-SDR, e.g. a Raspberry Pi next to the antenna. |
 | **Sound card** | Line-in / microphone as a baseband (I/Q) or audio source, e.g. the audio output of a scanner or transceiver. |
 | **WAV files** | I/Q recordings (stereo) or demodulated audio (mono), 8/16/24-bit integer or 32-bit float, with a seekable timeline. |
 
+### LibMiriSDR: SDRplay receivers without the API
+
+**Source Type → LibMiriSDR (SDRPlay)** uses the open source driver [libmirisdr-6](https://github.com/BertoldVdb/libmirisdr-6), built into OrbitSDR. It needs no SDRplay API or service. The classic source with the official API, **SDRPlay (API)**, stays, and is the one to prefer for an original SDRplay receiver.
+
+Tested so far on macOS with an RSP1A clone that the official API refuses: every sample rate from 125 kS/s to 10 MS/s, tuning from 200 kHz to 1.7 GHz, the notch filters, reconnecting after a USB error, live RDS. The other models, and real receivers on Windows and Linux, have not been tried yet: [reports](https://github.com/krzysztofchojka/OrbitSDR/issues) are welcome.
+
+- The Radio Control panel shows what the connected board has: antenna ports and Hi-Z inputs, the RSPduo's two tuners (one at a time), input attenuator, FM / MW and DAB notches, Bias-T, reference output, and direct sampling below 2 MHz on the RSPdx (at sample rates up to 2 MS/s).
+- The gain goes from 0 to 100 dB. The AGC is OrbitSDR's own, as the chips have none.
+- A receiver can be used by one program at a time. If it doesn't open, close SDRuno, SDRconnect and anything else that uses it through the SDRplay API; if it is still busy, stop the API service.
+- The driver loads its own firmware into the receiver's RAM, never into its EEPROM. Closing the source restarts the receiver from its ROM, so the official API can use it again. If it doesn't see it, unplug the receiver and plug it in again.
+- **Linux:** the `.deb` installs the udev rules. Otherwise copy `deps/libmirisdr-6/mirisdr.rules` to `/etc/udev/rules.d/` and plug the receiver in again.
+- **Windows:** libusb needs the WinUSB driver for the receiver, installed with [Zadig](https://zadig.akeo.ie/). It replaces SDRplay's driver for that receiver until you reinstall it.
+
 ## Decoders
 
 | Decoder | Typical frequency | What you get |
 |---|---|---|
-| **Digital voice** (DMR, dPMR, D-STAR, YSF, NXDN) | e.g. PMR446 (446.0–446.2 MHz), ham repeaters, ports, events, business radio | Finds the system by itself. DMR: colour code, repeater or direct mode, both time slots with source ID → talkgroup / private call, talker alias, GPS, emergency, the manufacturer feature set and the system type (Tier II, Capacity Plus, Connect Plus, Tier III). dPMR: colour code, IDs. D-STAR: callsigns, repeaters, text, locator. YSF: callsigns, uplink / downlink. NXDN: RAN, IDs. Several channels at once (**+ Channel at tuner** pins the tuner's frequency), a card per channel and a list of calls; the speech goes to the speaker (one channel at a time or all mixed). Encrypted calls are marked with the algorithm and key id and kept silent: nothing is ever decrypted. Signals no decoder understands are described (TETRA, analog FM, FSK of an unknown system). Also decodes a scanner's discriminator audio (Input: Audio). |
+| **Digital voice** (DMR, dPMR, D-STAR, YSF, NXDN, TETRA) | e.g. PMR446 (446.0–446.2 MHz), ham repeaters, ports, events, business radio | Finds the system by itself. DMR: colour code, repeater or direct mode, both time slots with source ID → talkgroup / private call, talker alias, GPS, emergency, the manufacturer feature set and the system type (Tier II, Capacity Plus, Connect Plus, Tier III). dPMR: colour code, IDs. D-STAR: callsigns, repeaters, text, locator. YSF: callsigns, uplink / downlink. NXDN: RAN, IDs. TETRA (downlink, needs I/Q): network and cell information, calls, and the messages, positions and speech sent unencrypted. Several channels at once (**+ Channel at tuner** pins the tuner's frequency), a card per channel and a list of calls; the speech goes to the speaker (one channel at a time or all mixed). Encrypted calls are marked with the algorithm and key id and kept silent: nothing is ever decrypted. Signals no decoder understands are described (analog FM, FSK of an unknown system). Also decodes a scanner's discriminator audio (Input: Audio). |
 | **AIS** | 161.975 / 162.025 MHz | Ships: name, call sign, type, position, speed, course. Both channels decoded at once. |
 | **ISM** (rtl_433) | 433.92 / 868 / 315 / 915 MHz | About 300 device types: weather stations, thermometers, tyre pressure sensors (TPMS), door sensors, remotes, utility meters. |
 | **Meshtastic / MeshCore** (LoRa mesh) | Meshtastic 869.525 MHz (EU_868), 433.875 (EU_433), 906.875 (US) ...; MeshCore 869.618 MHz (EU/UK narrow, 62.5 kHz SF8) | Both mesh standards at once, each on its own channel and LoRa receiver (they run on two cores); check boxes in the panel switch either off. One list of the nodes heard with their badge (short name or emoji on the node's colour), network, name, hardware / type, role, hops, SNR, battery and position. Meshtastic (default channel key): node info, positions, texts, telemetry, traceroutes. MeshCore: adverts (name, companion / repeater / room server, position) and the texts of the Public channel. Nodes with a position appear on the satellite map (**Mesh** on its toolbar). **Preset** picks the Meshtastic modem preset (auto searches them all) and moves its channel to the preset's slot. Private channels and direct messages (encrypted per pair of nodes) are listed as encrypted. Needs I/Q of 1 MS/s or more. |
@@ -123,6 +137,7 @@ OrbitSDR is under active development. macOS on Apple Silicon and Windows with SD
 - **ACARS has only been tested with recordings so far.** If you live near an airport, please try it and [report the result](https://github.com/krzysztofchojka/OrbitSDR/issues).
 - **VDL2, FT8 / FT4 / WSPR, CW, NAVTEX and DSC are new and have been tested with generated signals only.** Reports with real signals (and recordings that don't decode) are very welcome.
 - **Digital voice has been tested with a DMR recording (discriminator audio) and generated signals.** dPMR, D-STAR, YSF and NXDN use the same proven library (DSDcc, as in SDRangel) but have not been tried with OrbitSDR yet: recordings are welcome.
+- **The LibMiriSDR source is new**, see [what has been tested](#libmirisdr-sdrplay-receivers-without-the-api).
 - More digital decoders are planned.
 
 Bug reports, recordings of signals that don't decode, and feature requests are very welcome in [Issues](https://github.com/krzysztofchojka/OrbitSDR/issues). If OrbitSDR is useful to you, a ⭐ helps other people find it.
@@ -146,7 +161,7 @@ The key `ORBITSDR_APP` is public on purpose (OrbitSDR is open source). It only m
 ### macOS
 
 ```sh
-brew install sfml librtlsdr
+brew install sfml librtlsdr libusb
 chmod +x scripts/build.sh
 ./scripts/build.sh            # SDRplay support included (add --disable-sdrplay to leave it out)
 ```
@@ -155,7 +170,7 @@ chmod +x scripts/build.sh
 
 ```sh
 sudo apt update
-sudo apt install build-essential libsfml-dev librtlsdr-dev zenity
+sudo apt install build-essential libsfml-dev librtlsdr-dev libusb-1.0-0-dev zenity
 chmod +x scripts/build.sh
 ./scripts/build.sh
 ```
@@ -184,6 +199,10 @@ The script sees the CLANGARM64 shell and uses Clang; `ORBITSDR_ARCH=arm64` force
 
 OrbitSDR does not link against the SDRplay API. It loads the API at run time: the version installed on your system first, and if that fails, the bundled copy (API 3.15). Without the API the program still starts, and only the SDRplay source is unavailable. Get the API from the [SDRplay downloads page](https://www.sdrplay.com/downloads/).
 
+### libmirisdr-6 (SDRplay receivers without the API)
+
+[libmirisdr-6](https://github.com/BertoldVdb/libmirisdr-6) (GPL-2.0-or-later) is kept in `deps/libmirisdr-6`. The build scripts call `scripts/mirisdr.sh`, which compiles it once into `.cache/`. It needs the libusb-1.0 headers; without them OrbitSDR is built without this source. `ORBITSDR_NO_MIRISDR=1` leaves it out on purpose.
+
 ### rtl_433 (ISM decoder)
 
 The rtl_433 sources are not stored in this repository. The build scripts call `scripts/rtl433.sh`, which downloads a pinned rtl_433 commit once into `.cache/` and compiles it into a static library. Later builds reuse it. You only need `curl` (or `wget`/`git`), `tar` and a C compiler.
@@ -204,6 +223,6 @@ The rtl_433 sources are not stored in this repository. The build scripts call `s
 
 OrbitSDR is licensed under the [GNU GPL v3](LICENSE).
 
-It uses [SFML](https://www.sfml-dev.org/), [miniaudio](https://miniaud.io/), [librtlsdr](https://osmocom.org/projects/rtl-sdr), [rtl_433](https://github.com/merbanan/rtl_433) (GPL-2.0-or-later), [ft8_lib](https://github.com/kgoba/ft8_lib) (MIT), [DSDcc](https://github.com/f4exb/dsdcc) (Edouard Griffiths F4EXB; GPL v3), [mbevocoder](https://github.com/srcejon/mbevocoder) (Jon Beniston M7RCE; GPL v3, from mbelib and mbelib-neo) and the [SDRplay API](https://www.sdrplay.com/).
+It uses [SFML](https://www.sfml-dev.org/), [miniaudio](https://miniaud.io/), [librtlsdr](https://osmocom.org/projects/rtl-sdr), [rtl_433](https://github.com/merbanan/rtl_433) (GPL-2.0-or-later), [ft8_lib](https://github.com/kgoba/ft8_lib) (MIT), [DSDcc](https://github.com/f4exb/dsdcc) (Edouard Griffiths F4EXB; GPL v3), [mbevocoder](https://github.com/srcejon/mbevocoder) (Jon Beniston M7RCE; GPL v3, from mbelib and mbelib-neo), [tetra-kit](https://gitlab.com/larryth/tetra-kit) (GPL v3), [Lua](https://www.lua.org/) (MIT), [libmirisdr-6](https://github.com/BertoldVdb/libmirisdr-6) (Bertold Van den Bergh and the earlier libmirisdr authors; GPL-2.0-or-later) and the [SDRplay API](https://www.sdrplay.com/).
 
 The WSPR decoder is a C++ port of wsprd from [WSJT-X](https://wsjt.sourceforge.io/) (K1JT, K9AN; GPL v3), the VDL2 decoder follows [dumpvdl2](https://github.com/szpajder/dumpvdl2) (Tomasz Lemiech; GPL v3) with the Reed-Solomon decoder of Phil Karn's libfec (LGPL). The NAVTEX and DSC decoders follow the ones in [SDRangel](https://github.com/f4exb/sdrangel) (Jon Beniston; GPL v3), the CCIR 476 tables are taken from there.

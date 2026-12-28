@@ -81,9 +81,11 @@ echo "Compiling with modules: $MODULE_SOURCES"
 . scripts/tetra.sh
 # TETRA speech codec (ETSI EN 300 395-2): downloaded from etsi.org, checked and built once into .cache/ (not in the repo)
 . scripts/tetracodec.sh
+# libmirisdr-6 (SDRplay RSPs and clones without the SDRplay API): vendored in deps/libmirisdr-6, compiled once into .cache/
+. scripts/mirisdr.sh
 
-$CXX -std=c++17 -O3 $SDR_FLAGS $RTL433_FLAGS $FT8LIB_FLAGS $DSDCC_FLAGS $TETRA_FLAGS $TETRACODEC_FLAGS $FINAL_INCLUDES \
-    $SRC_DIR/main.cpp $MODULE_SOURCES $RTL433_LIB $FT8LIB_LIB $DSDCC_LIB $TETRA_LIB $TETRACODEC_LIB \
+$CXX -std=c++17 -O3 $SDR_FLAGS $RTL433_FLAGS $FT8LIB_FLAGS $DSDCC_FLAGS $TETRA_FLAGS $TETRACODEC_FLAGS $MIRISDR_FLAGS $FINAL_INCLUDES \
+    $SRC_DIR/main.cpp $MODULE_SOURCES $RTL433_LIB $FT8LIB_LIB $DSDCC_LIB $TETRA_LIB $TETRACODEC_LIB $MIRISDR_LIB \
     -o $OUT_FILE $FINAL_LIBS $EXTRAS
 
 if [ $? -ne 0 ]; then

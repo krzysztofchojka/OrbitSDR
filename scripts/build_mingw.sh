@@ -62,6 +62,8 @@ echo "------------------------------------------"
 . scripts/tetra.sh
 # --- TETRA speech codec (ETSI EN 300 395-2): downloaded from etsi.org, checked and built once into .cache/ (not in the repo) ---
 . scripts/tetracodec.sh
+# --- libmirisdr-6 (SDRplay RSPs and clones without the SDRplay API): vendored in deps/libmirisdr-6, compiled once into .cache/ ---
+. scripts/mirisdr.sh
 
 # --- COMPILATION ---
 "$WINDRES" -I assets assets/resource.rc -O coff -o resource.res
@@ -75,6 +77,7 @@ echo "------------------------------------------"
     $DSDCC_FLAGS \
     $TETRA_FLAGS \
     $TETRACODEC_FLAGS \
+    $MIRISDR_FLAGS \
     -I"$SFML_PATH/include" \
     -I"$SDR_INC" \
     $RTL_FLAGS \
@@ -85,6 +88,7 @@ echo "------------------------------------------"
     $DSDCC_LIB \
     $TETRA_LIB \
     $TETRACODEC_LIB \
+    $MIRISDR_LIB \
     -o "$OUT_FILE" \
     -L"$SFML_PATH/lib" \
     ${RTL_LIBDIR:-} \

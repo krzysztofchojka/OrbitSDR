@@ -1,0 +1,32 @@
+/*
+ * Copyright (C) 2013 by Miroslav Slugen <thunder.m@email.cz
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+#define CTRL_TIMEOUT            2000
+
+#define DEFAULT_RATE            2000000
+#define DEFAULT_FREQ            90000000
+#define DEFAULT_GAIN            43
+
+/* tuners a receiver can have: two on the RSPduo (mirisdr_tuners_of()) */
+#define MIRISDR_TUNERS          2
+
+/* Hz of each MIRISDR_IF_* mode */
+static const uint32_t mirisdr_if_hz[] = { 0, 450000, 1620000, 2048000 };
+
+/* The stream marker: MMIO register 0x10 bit 21, which does nothing else (events.c) */
+#define MIRISDR_MARK_REG        0x10
+#define MIRISDR_MARK_BIT        (1UL << 21)

@@ -56,6 +56,13 @@ struct SDRDeviceItem {
     std::string id;
 };
 
+// What a radio's front end has, for the sources that can tell (LibMiriSDR): the UI shows only that
+struct RadioFeatures {
+    std::vector<std::string> antennas;    // the "antenna" option is the index
+    std::vector<int> attenuatorDb;        // the "attenuator" option's values, dB
+    bool biasT = false, fmNotch = false, dabNotch = false, directSampling = false, refOut = false, portTie = false;
+};
+
 class IQSource {
 public:
     virtual ~IQSource() {}
@@ -75,6 +82,7 @@ public:
     virtual long long samplesCenterHz() { return 0; }
     virtual void setGain(int gainDb) {}
     virtual void setHardwareOption(std::string name, int value) {}
+    virtual bool getFeatures(RadioFeatures&) { return false; }
     virtual bool isHardware() { return false; }
     // True when the samples are plain (already demodulated) audio, not I/Q:
     // the sound card input and mono WAV files. The I part carries the audio, Q is 0.
@@ -1278,3 +1286,4 @@ public:
 };
 
 #include "RtlTcpSource.h"
+#include "LibMiriSource.h"   // RSPs and clones without the SDRplay API

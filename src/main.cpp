@@ -131,8 +131,8 @@ struct Receiver {
 
     // a short name for the tab
     std::string title() const {
-        static const char* kinds[] = {"File", "RTL-SDR", "SDRplay", "Sound card", "rtl_tcp"};
-        std::string t = "RX" + std::to_string(id) + "  " + kinds[std::clamp(sourceType, 0, 4)];
+        static const char* kinds[] = {"File", "RTL-SDR", "SDRplay", "Sound card", "rtl_tcp", "LibMiriSDR"};
+        std::string t = "RX" + std::to_string(id) + "  " + kinds[std::clamp(sourceType, 0, 5)];
         long long f = centerFreq;
         if (f > 0) { char b[32]; std::snprintf(b, sizeof(b), "  %.3f", f / 1e6); t += b; }
         return t;
@@ -169,7 +169,7 @@ int main(int argc, char** argv) {
     settingsMgr.load(settingsPath);
 
     long long savedFreq = (long long)settingsMgr.getFloat("frequency", 97800000.0f);
-    if (savedFreq < 1000000) {
+    if (savedFreq < 1000) {   // 0: a file or the sound card
         std::cerr << "[Warning] Invalid startup frequency. Resetting to 97.8 MHz." << std::endl;
         savedFreq = 97800000;
     }
@@ -513,7 +513,7 @@ int main(int argc, char** argv) {
 
     auto modSource = sidebar.addModule("Source / Input");
     auto ddSourceType = std::make_shared<Dropdown>(SIDEBAR_W - 40, 25.0f, font);
-    ddSourceType->setOptions({"File Source", "RTL-SDR", "SDRPlay", "Sound Card (Line-In)", "RTL-TCP (Network)"});
+    ddSourceType->setOptions({"File Source", "RTL-SDR", "SDRPlay (API)", "Sound Card (Line-In)", "RTL-TCP (Network)", "LibMiriSDR (SDRPlay)"});
     modSource->addWidget(std::make_shared<Label>("Source Type:", font));
     modSource->addWidget(ddSourceType);
 
@@ -631,18 +631,51 @@ int main(int argc, char** argv) {
         if(cur->sd.source) cur->sd.source->setHardwareOption("bias_t", b?1:0);
     };
 
+    // LibMiriSDR: the controls follow what the opened board has (updateRadioControls)
+    auto lblMiriAnt = std::make_shared<Label>("Antenna input:", font);
+    auto ddMiriAnt = std::make_shared<Dropdown>(SIDEBAR_W - 40, 25.0f, font);
+    ddMiriAnt->onChange = [&](int idx) {
+        cur->sd.hw.antennaIndex = idx;
+        std::lock_guard<std::mutex> l(cur->sd.sourceMtx);
+        if (cur->sd.source) cur->sd.source->setHardwareOption("antenna", idx);
+    };
+    auto lblMiriAtt = std::make_shared<Label>("Input attenuator:", font);
+    auto ddMiriAtt = std::make_shared<Dropdown>(SIDEBAR_W - 40, 25.0f, font);
+    ddMiriAtt->onChange = [&](int idx) {
+        std::lock_guard<std::mutex> l(cur->sd.sourceMtx);
+        RadioFeatures f;
+        if (!cur->sd.source || !cur->sd.source->getFeatures(f) || idx < 0 || idx >= (int)f.attenuatorDb.size()) return;
+        cur->sd.hw.attenuatorDb = f.attenuatorDb[idx];
+        cur->sd.source->setHardwareOption("attenuator", f.attenuatorDb[idx]);
+    };
+    auto miriCheck = [&](const char* text, const char* option, bool GlobalHwState::* field) {
+        auto c = std::make_shared<Checkbox>(text, font);
+        const std::string name = option;
+        c->onToggle = [&, name, field](bool b) {
+            cur->sd.hw.*field = b;
+            std::lock_guard<std::mutex> l(cur->sd.sourceMtx);
+            if (cur->sd.source) cur->sd.source->setHardwareOption(name, b ? 1 : 0);
+        };
+        return c;
+    };
+    auto chkMiriFm = miriCheck("FM / MW Notch", "fm_notch", &GlobalHwState::fmNotch);
+    auto chkMiriDab = miriCheck("DAB Notch", "dab_notch", &GlobalHwState::dabNotch);
+    auto chkMiriDs = miriCheck("Direct sampling below 2 MHz", "direct_sampling", &GlobalHwState::hfDirect);
+    auto chkMiriRef = miriCheck("24 MHz reference output", "ref_out", &GlobalHwState::refOut);
+    auto chkMiriTie = miriCheck("Tie both 50 ohm ports together", "port_tie", &GlobalHwState::portTie);
+
     auto updateRadioControls = [&](int sourceIdx) {
         modRadio->widgets.clear();
         if (sourceIdx != 0) {
             // SDRplay: the gain is 50 - its IF gain reduction, which the radio takes from 20 to 59 dB:
             // above 30 the slider did nothing. (The LNA state is the other half of its gain.)
-            slGain->maxVal = sourceIdx == 2 ? 30.0f : 50.0f;
+            slGain->maxVal = sourceIdx == 2 ? 30.0f : sourceIdx == 5 ? 100.0f : 50.0f;
             if (slGain->currentVal > slGain->maxVal) slGain->currentVal = slGain->maxVal;
             slGain->updateHandlePos();
             modRadio->addWidget(slGain);
             modRadio->addWidget(chkAgc);
         }
-        if (sourceIdx == 1 || sourceIdx == 2 || sourceIdx == 4) {
+        if (sourceIdx == 1 || sourceIdx == 2 || sourceIdx == 4 || sourceIdx == 5) {
             modRadio->addWidget(slPpm);
             slPpm->setValueSilent((float)cur->sd.hw.ppm);
             slPpm->setText(ppmText(cur->sd.hw.ppm));
@@ -665,6 +698,41 @@ int main(int argc, char** argv) {
             chkFmNotch->checked = cur->sd.hw.fmNotch;
             chkMwNotch->checked = cur->sd.hw.mwNotch;
             chkBiasT->checked = cur->sd.hw.biasT;
+        } else if (sourceIdx == 5) {
+            RadioFeatures f;   // nothing open: none of them
+            {
+                std::lock_guard<std::mutex> l(cur->sd.sourceMtx);
+                if (cur->sd.source) cur->sd.source->getFeatures(f);
+            }
+            if (f.antennas.size() > 1) {
+                modRadio->addWidget(lblMiriAnt);
+                modRadio->addWidget(ddMiriAnt);
+                ddMiriAnt->setOptions(f.antennas);
+                ddMiriAnt->setSelection(std::clamp(cur->sd.hw.antennaIndex, 0, (int)f.antennas.size() - 1));
+            }
+            if (f.attenuatorDb.size() > 1) {
+                std::vector<std::string> steps;
+                int sel = 0;
+                for (size_t i = 0; i < f.attenuatorDb.size(); i++) {
+                    steps.push_back(f.attenuatorDb[i] == 0 ? "Off" : std::to_string(f.attenuatorDb[i]) + " dB");
+                    if (f.attenuatorDb[i] <= cur->sd.hw.attenuatorDb) sel = (int)i;
+                }
+                modRadio->addWidget(lblMiriAtt);
+                modRadio->addWidget(ddMiriAtt);
+                ddMiriAtt->setOptions(steps);
+                ddMiriAtt->setSelection(sel);
+            }
+            auto add = [&](bool has, const std::shared_ptr<Checkbox>& c, bool on) {
+                if (!has) return;
+                modRadio->addWidget(c);
+                c->checked = on;
+            };
+            add(f.fmNotch, chkMiriFm, cur->sd.hw.fmNotch);
+            add(f.dabNotch, chkMiriDab, cur->sd.hw.dabNotch);
+            add(f.directSampling, chkMiriDs, cur->sd.hw.hfDirect);
+            add(f.refOut, chkMiriRef, cur->sd.hw.refOut);
+            add(f.portTie, chkMiriTie, cur->sd.hw.portTie);
+            add(f.biasT, chkBiasT, cur->sd.hw.biasT);
         }
         sidebar.recalculateLayout();
         sidebar.updateStyle();
@@ -751,7 +819,7 @@ int main(int argc, char** argv) {
             success = sdr->open(deviceID, targetRate);
             newSource = sdr;
 
-            if (cur->centerFreq < 1000000) cur->centerFreq = 97800000;
+            if (cur->centerFreq < 1000) cur->centerFreq = 97800000;   // the RSPs receive from 1 kHz
             freqVFO.setFrequency(cur->centerFreq);
             newSource->setCenterFrequency(cur->centerFreq);
             {
@@ -817,8 +885,49 @@ int main(int argc, char** argv) {
             newSource->setHardwareOption("ppm", cur->sd.hw.ppm);
         }
 
+        else if (sourceIdx == 5) {
+            if (rateIdx < 0 || rateIdx >= (int)SDRPLAY_RATES_VAL.size()) rateIdx = 0;
+            targetRate = SDRPLAY_RATES_VAL[rateIdx];
+            auto miri = std::make_shared<LibMiriSource>();
+            ddRate->setOptions(SDRPLAY_SAMPLE_RATES_TXT);
+            ddRate->setSelection(rateIdx);
+            success = miri->open(deviceID, targetRate);
+            newSource = miri;
+
+            if (cur->centerFreq < 1000) cur->centerFreq = 97800000;   // the RSPs receive from 1 kHz
+            freqVFO.setFrequency(cur->centerFreq);
+            newSource->setCenterFrequency(cur->centerFreq);
+            {
+                std::lock_guard<std::mutex> l(cur->sd.mtx);
+                cur->sd.tunedFreqPercent = 0.5;
+                cur->sd.viewCenterPct = 0.5;
+                cur->sd.centerFreq = cur->centerFreq;
+            }
+            slGain->setLimits(0.0f, 100.0f);
+            chkAgc->checked = true;
+            slGain->setEnabled(false);
+            cur->sd.rfGain = -1.0f;
+
+            const GlobalHwState& hw = cur->sd.hw;
+            newSource->setHardwareOption("antenna", hw.antennaIndex);
+            newSource->setHardwareOption("attenuator", hw.attenuatorDb);
+            newSource->setHardwareOption("fm_notch", hw.fmNotch ? 1 : 0);
+            newSource->setHardwareOption("dab_notch", hw.dabNotch ? 1 : 0);
+            newSource->setHardwareOption("direct_sampling", hw.hfDirect ? 1 : 0);
+            newSource->setHardwareOption("ref_out", hw.refOut ? 1 : 0);
+            newSource->setHardwareOption("port_tie", hw.portTie ? 1 : 0);
+            newSource->setHardwareOption("bias_t", hw.biasT ? 1 : 0);
+            newSource->setHardwareOption("ppm", hw.ppm);
+        }
+
         if (!success && sourceIdx != 0) {
-            if (!quietSourceErrors) showPopup("Error", "Could not open device.");
+            if (!quietSourceErrors) showPopup("Error", sourceIdx == 5 ?
+                "Could not open the receiver with LibMiriSDR.\n\n"
+                "- It can be used by one program at a time: close SDRuno, SDRconnect and other tabs or programs that use it "
+                "(also through the SDRplay API).\n"
+                "- Still busy? Stop the SDRplay API service, or unplug the receiver and plug it in again.\n"
+                "- Linux: it needs the udev rules (see the readme). Windows: it needs the WinUSB driver (Zadig)."
+                : "Could not open device.");
             return;
         }
 
@@ -826,7 +935,8 @@ int main(int argc, char** argv) {
             std::lock_guard<std::mutex> lock(cur->sd.sourceMtx);
             cur->sd.source = newSource;
         }
-        if (sourceIdx >= 1 && sourceIdx <= 3) { cur->openType = sourceIdx; cur->openDevice = deviceID; }
+        if (sourceIdx == 5) updateRadioControls(5);   // now it is known what the board has
+        if ((sourceIdx >= 1 && sourceIdx <= 3) || sourceIdx == 5) { cur->openType = sourceIdx; cur->openDevice = deviceID; }
         // Sound card and mono WAV files are audio, everything else is I/Q (the user can change it)
         if (applyInputType) applyInputType(newSource && newSource->isAudio());
 
@@ -940,7 +1050,7 @@ int main(int argc, char** argv) {
             if (cur->cachedDevices.empty() && answer == IDYES)
                 showPopup("SDRplay", "No SDRplay device found yet.\n\nIf the service didn't start, open 'Services' (services.msc), select 'SDRplay API Service' and click Start - or restart the computer.");
         } else if (svc == "missing") {
-            showPopup("SDRPlay Info", "The SDRplay API is not installed.\n\nIf you want to use SDRPlay, please install the official API from:\nhttps://www.sdrplay.com/downloads/");
+            showPopup("SDRPlay Info", "The SDRplay API is not installed.\n\nIf you want to use SDRPlay, please install the official API from:\nhttps://www.sdrplay.com/downloads/\n\nOr choose the source type LibMiriSDR (SDRPlay): it needs no API.");
         } else {
             showPopup("SDRPlay Info", "No SDRPlay device found.\n\nCheck the USB connection and close other programs that use the device (e.g. SDRuno or SDRconnect).");
         }
@@ -949,7 +1059,16 @@ int main(int argc, char** argv) {
                   "- Close SDRconnect / SDRuno / another OrbitSDR: they keep the device, and the SDRplay API "
                   "(which OrbitSDR uses) then doesn't see it. SDRconnect works without the API, so it can still show the device.\n"
                   "- Check the USB cable, then press Refresh Device List.\n"
-                  "- No API installed? Get it from https://www.sdrplay.com/downloads/");
+                  "- No API installed? Get it from https://www.sdrplay.com/downloads/ or choose the source type "
+                  "LibMiriSDR (SDRPlay), which needs no API.");
+#endif
+    };
+
+    auto explainNoMiri = [&]() {
+#ifdef ENABLE_MIRISDR
+        showPopup("LibMiriSDR", "No SDRplay RSP or compatible receiver found on the USB.\n\nCheck the USB cable, then press Refresh Device List.");
+#else
+        showPopup("LibMiriSDR", "This OrbitSDR was built without libmirisdr (the libusb-1.0 headers were missing).");
 #endif
     };
 
@@ -1001,6 +1120,10 @@ int main(int argc, char** argv) {
                 if (cur->cachedDevices.empty() && !quietSourceErrors) explainNoSdrplay();
             }
             else if (idx == 3) cur->cachedDevices = AudioCaptureSource::getDeviceList();
+            else if (idx == 5) {
+                cur->cachedDevices = LibMiriSource::getDeviceList();
+                if (cur->cachedDevices.empty() && !quietSourceErrors) explainNoMiri();
+            }
 
             for(auto& d : cur->cachedDevices) names.push_back(d.name);
             if (names.empty()) names.push_back("No Devices Found");
@@ -1049,6 +1172,10 @@ int main(int argc, char** argv) {
             if (cur->cachedDevices.empty()) explainNoSdrplay();
         }
         else if (idx == 3) cur->cachedDevices = AudioCaptureSource::getDeviceList();
+        else if (idx == 5) {
+            cur->cachedDevices = LibMiriSource::getDeviceList();
+            if (cur->cachedDevices.empty()) explainNoMiri();
+        }
 
         std::vector<std::string> names;
         for(auto& d : cur->cachedDevices) names.push_back(d.name);
@@ -1786,6 +1913,12 @@ int main(int argc, char** argv) {
     cur->sd.hw.ppm = std::clamp(settingsMgr.getInt("hw_ppm", 0), -200, 200);
     cur->sd.hw.lnaState = std::clamp(settingsMgr.getInt("hw_lna_state", 0), 0, 27);
 
+    cur->sd.hw.dabNotch = settingsMgr.getBool("hw_dab_notch", false);
+    cur->sd.hw.attenuatorDb = std::clamp(settingsMgr.getInt("hw_attenuator", 0), 0, 36);
+    cur->sd.hw.hfDirect = settingsMgr.getBool("hw_hf_direct", false);
+    cur->sd.hw.refOut = settingsMgr.getBool("hw_ref_out", false);
+    cur->sd.hw.portTie = settingsMgr.getBool("hw_port_tie", false);
+
     int savedSourceIdx = settingsMgr.getInt("source_type", 0);
     if (savedSourceIdx != 0) {
         ddSourceType->setSelection(savedSourceIdx);
@@ -2273,7 +2406,7 @@ int main(int argc, char** argv) {
             { std::lock_guard<std::mutex> l(r->sd.mtx); r->sd.centerFreq = f; }
             r->hostText = settingsMgr.getString(k + "host", txtHost->getText());
             txtHost->setText(r->hostText);
-            const int type = std::clamp(settingsMgr.getInt(k + "source_type", 0), 0, 4);
+            const int type = std::clamp(settingsMgr.getInt(k + "source_type", 0), 0, 5);
             std::string devHex = settingsMgr.getString(k + "device", "");
             if (!devHex.empty() && devHex[0] == 'x') devHex.erase(0, 1);   // "x": keeps it a string in the file
             const std::string devId = fromHex(devHex);
@@ -2286,10 +2419,11 @@ int main(int argc, char** argv) {
                 ddRate->setOptions(RTL_SAMPLE_RATES_TXT);
                 ddRate->setSelection(std::min(rateIdx, (int)RTL_SAMPLE_RATES_TXT.size() - 1));
                 refreshSourceUI();
-            } else if (type >= 1 && type <= 3) {
+            } else if ((type >= 1 && type <= 3) || type == 5) {
                 ddSourceType->setSelection(type);
                 r->cachedDevices = type == 1 ? RtlSdrSource::getDeviceList()
-                                 : type == 2 ? SdrPlaySource::getDeviceList() : AudioCaptureSource::getDeviceList();
+                                 : type == 2 ? SdrPlaySource::getDeviceList()
+                                 : type == 5 ? LibMiriSource::getDeviceList() : AudioCaptureSource::getDeviceList();
                 std::vector<std::string> names;
                 int found = -1;
                 for (size_t d = 0; d < r->cachedDevices.size(); d++) {
@@ -4569,6 +4703,11 @@ int main(int argc, char** argv) {
     saveMgr.set("hw_antenna", cur->sd.hw.antennaIndex);
     saveMgr.set("hw_ppm", cur->sd.hw.ppm);
     saveMgr.set("hw_lna_state", cur->sd.hw.lnaState);
+    saveMgr.set("hw_dab_notch", cur->sd.hw.dabNotch);
+    saveMgr.set("hw_attenuator", cur->sd.hw.attenuatorDb);
+    saveMgr.set("hw_hf_direct", cur->sd.hw.hfDirect);
+    saveMgr.set("hw_ref_out", cur->sd.hw.refOut);
+    saveMgr.set("hw_port_tie", cur->sd.hw.portTie);
     saveMgr.set("rtltcp_host", txtHost->getText());
     satTracker.saveSettings(saveMgr);
     mapWindow.saveSettings(saveMgr);

@@ -53,6 +53,12 @@ Categories=HamRadio;AudioVideo;Audio;
 Keywords=sdr;radio;rtl-sdr;sdrplay;aprs;ais;acars;rtl_433;ism;rds;sstv;wefax;
 EOF
 
+# --- udev rules: SDRplay RSPs without root, for LibMiriSDR ---
+if [ -f deps/libmirisdr-6/mirisdr.rules ]; then
+    mkdir -p "$PKG/usr/lib/udev/rules.d"
+    cp deps/libmirisdr-6/mirisdr.rules "$PKG/usr/lib/udev/rules.d/60-orbitsdr-mirisdr.rules"
+fi
+
 # --- license ---
 if [ -f LICENSE ]; then
     cp LICENSE "$PKG/usr/share/doc/orbitsdr/copyright"
@@ -84,8 +90,9 @@ Description: Lightweight multiplatform SDR receiver
  (rtl_433), RDS, SSTV and WEFAX.
  .
  Supports RTL-SDR, RTL-TCP, sound card input and SDRplay devices.
- SDRplay hardware additionally requires the official SDRplay API service
- from https://www.sdrplay.com/api/ to be installed.
+ SDRplay hardware works with the official SDRplay API service from
+ https://www.sdrplay.com/api/ or, without it, with the built-in open source
+ driver (LibMiriSDR).
 EOF
 
 dpkg-deb --root-owner-group --build "$PKG" "$OUT"

@@ -37,7 +37,12 @@ struct GlobalHwState {
     bool biasT = false;
     int directSampling = 0;
     int antennaIndex = 0;
-    int ppm = 0;   // frequency correction of the radio's oscillator (RTL-SDR, rtl_tcp, SDRplay)
+    int ppm = 0;   // frequency correction of the radio's oscillator (RTL-SDR, rtl_tcp, SDRplay, LibMiriSDR)
+    bool dabNotch = false;        // these five: LibMiriSDR
+    int attenuatorDb = 0;
+    bool hfDirect = false;        // RSPdx: direct sampling below 2 MHz
+    bool refOut = false;          // RSPduo, RSP2: the 24 MHz reference output
+    bool portTie = false;         // RSPduo: both ports to both tuners
     int lnaState = 0;   // SDRplay with a fixed gain: the LNA state (0 = the most gain; strong signals need more)
 };
 // APRS channel (APRS is built into the DSP worker, not a module): 144.800 (EU),

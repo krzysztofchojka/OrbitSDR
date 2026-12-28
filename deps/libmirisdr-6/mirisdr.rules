@@ -1,0 +1,55 @@
+#
+# Copyright 2012 Osmocom MiriSDR project
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+#
+
+# Mirics MSi2500 default (e.g. VTX3D card, SDRplay RSP1)
+SUBSYSTEMS=="usb", ATTRS{idVendor}=="1df7", ATTRS{idProduct}=="2500", MODE:="0666"
+
+# Hauppauge WinTV 133559 LF
+SUBSYSTEMS=="usb", ATTRS{idVendor}=="2040", ATTRS{idProduct}=="d300", MODE:="0666"
+
+# AverMedia A859 Pure DVBT
+SUBSYSTEMS=="usb", ATTRS{idVendor}=="07ca", ATTRS{idProduct}=="8591", MODE:="0666"
+
+# IO-DATA GV-TV100 stick
+SUBSYSTEMS=="usb", ATTRS{idVendor}=="04bb", ATTRS{idProduct}=="0537", MODE:="0666"
+
+# Logitec LDT-1S310U/J
+SUBSYSTEMS=="usb", ATTRS{idVendor}=="0511", ATTRS{idProduct}=="0037", MODE:="0666"
+
+# SDRplay RSP1A
+SUBSYSTEMS=="usb", ATTRS{idVendor}=="1df7", ATTRS{idProduct}=="3000", MODE:="0666"
+
+# SDRplay RSP2/RSP2pro
+SUBSYSTEMS=="usb", ATTRS{idVendor}=="1df7", ATTRS{idProduct}=="3010", MODE:="0666"
+
+# SDRplay RSP1B
+SUBSYSTEMS=="usb", ATTRS{idVendor}=="1df7", ATTRS{idProduct}=="3050", MODE:="0666"
+
+# SDRplay RSPdx
+SUBSYSTEMS=="usb", ATTRS{idVendor}=="1df7", ATTRS{idProduct}=="3030", MODE:="0666"
+
+# SDRplay RSPdx-R2
+SUBSYSTEMS=="usb", ATTRS{idVendor}=="1df7", ATTRS{idProduct}=="3060", MODE:="0666"
+
+# SDRplay nRSP-ST
+SUBSYSTEMS=="usb", ATTRS{idVendor}=="1df7", ATTRS{idProduct}=="3040", MODE:="0666"
+
+# SDRplay RSPduo
+SUBSYSTEMS=="usb", ATTRS{idVendor}=="1df7", ATTRS{idProduct}=="3020", MODE:="0666"
+
+# BertoldVdb MSi2500 Acquisition Board
+SUBSYSTEMS=="usb", ATTRS{idVendor}=="16d0", ATTRS{idProduct}=="158c", MODE:="0666"

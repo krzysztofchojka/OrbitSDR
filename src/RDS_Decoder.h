@@ -338,6 +338,10 @@ class RDSDecoder {
             int offHalfHours = groupData[3] & 0x1F;
             bool offNeg = (groupData[3] >> 5) & 1;
             if (mjd > 15079 && hour < 24 && minute < 60) {
+                // Convert UTC to local time using the transmitted offset; the date may change with it
+                int localMin = hour * 60 + minute + (offNeg ? -1 : 1) * offHalfHours * 30;
+                if (localMin < 0) { localMin += 1440; mjd--; }
+                else if (localMin >= 1440) { localMin -= 1440; mjd++; }
                 // MJD -> calendar date (IEC 62106 Annex G)
                 int yp = (int)((mjd - 15078.2) / 365.25);
                 int mp = (int)((mjd - 14956.1 - (int)(yp * 365.25)) / 30.6001);
@@ -345,9 +349,6 @@ class RDSDecoder {
                 int k = (mp == 14 || mp == 15) ? 1 : 0;
                 int year = 1900 + yp + k;
                 int month = mp - 1 - k * 12;
-                // Convert UTC to local time using the transmitted offset
-                int localMin = hour * 60 + minute + (offNeg ? -1 : 1) * offHalfHours * 30;
-                localMin = ((localMin % 1440) + 1440) % 1440;
                 char buf[64];
                 std::snprintf(buf, sizeof(buf), "%04d-%02d-%02d %02d:%02d (UTC%c%d%s)",
                               year, month, day, localMin / 60, localMin % 60,

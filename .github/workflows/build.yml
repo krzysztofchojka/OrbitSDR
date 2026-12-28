@@ -27,6 +27,7 @@ jobs:
           install: >-
             mingw-w64-ucrt-x86_64-gcc
             mingw-w64-ucrt-x86_64-rtl-sdr
+            mingw-w64-ucrt-x86_64-libusb
             mingw-w64-ucrt-x86_64-make
             unzip
             wget
@@ -242,7 +243,7 @@ jobs:
       - name: Install System Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake git librtlsdr-dev libgl1-mesa-dev libudev-dev libopenal-dev libvorbis-dev libflac-dev libfreetype6-dev libx11-dev libxrandr-dev libxcursor-dev libxi-dev
+          sudo apt-get install -y build-essential cmake git librtlsdr-dev libusb-1.0-0-dev libgl1-mesa-dev libudev-dev libopenal-dev libvorbis-dev libflac-dev libfreetype6-dev libx11-dev libxrandr-dev libxcursor-dev libxi-dev
 
       # --- SFML 3.0: prebuilt (amd64) ---
       - name: Install SFML 3.0 (prebuilt)
@@ -379,7 +380,7 @@ jobs:
       - name: Install Dependencies
         run: |
           brew update
-          brew install sfml librtlsdr dylibbundler
+          brew install sfml librtlsdr libusb dylibbundler
 
       # rtl_433 (ISM decoder) sources + compiled library, see scripts/rtl433.sh
       - name: Cache rtl_433
