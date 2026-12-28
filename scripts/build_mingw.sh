@@ -64,6 +64,8 @@ echo "------------------------------------------"
 . scripts/tetracodec.sh
 # --- libmirisdr-6 (SDRplay RSPs and clones without the SDRplay API): vendored in deps/libmirisdr-6, compiled once into .cache/ ---
 . scripts/mirisdr.sh
+# --- libhackrf (HackRF One / Pro): vendored in deps/hackrf, compiled once into .cache/ ---
+. scripts/hackrf.sh
 
 # --- COMPILATION ---
 "$WINDRES" -I assets assets/resource.rc -O coff -o resource.res
@@ -78,6 +80,7 @@ echo "------------------------------------------"
     $TETRA_FLAGS \
     $TETRACODEC_FLAGS \
     $MIRISDR_FLAGS \
+    $HACKRF_FLAGS \
     -I"$SFML_PATH/include" \
     -I"$SDR_INC" \
     $RTL_FLAGS \
@@ -89,6 +92,7 @@ echo "------------------------------------------"
     $TETRA_LIB \
     $TETRACODEC_LIB \
     $MIRISDR_LIB \
+    $HACKRF_LIB \
     -o "$OUT_FILE" \
     -L"$SFML_PATH/lib" \
     ${RTL_LIBDIR:-} \

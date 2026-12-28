@@ -7,7 +7,7 @@
 
 ![OrbitSDR decoding ISM sensors and AIS while listening to FM broadcast](assets/screenshot.png)
 
-OrbitSDR is a C++17 / SFML receiver that stays small and responsive while decoding several digital modes at once. Plug in an SDRplay or an RTL-SDR, enable a decoder, and it tunes its own channel to the right frequency. You can keep listening to something else in the meantime.
+OrbitSDR is a C++17 / SFML receiver that stays small and responsive while decoding several digital modes at once. Plug in an SDRplay, an RTL-SDR or a HackRF, enable a decoder, and it tunes its own channel to the right frequency. You can keep listening to something else in the meantime.
 
 - **Built for Apple Silicon (M1 and newer) and SDRplay.** That is the main development and test platform. No Homebrew or drivers needed for RTL-SDR, everything is bundled in the `.app`. For an SDRplay install the official [SDRplay API](https://www.sdrplay.com/downloads/), or use the built-in open source driver, [LibMiriSDR](#libmirisdr-sdrplay-receivers-without-the-api).
 - **Fifteen decoders built in:** APRS, AIS, ACARS, VDL2, ADS-B, digital voice (DMR, dPMR, D-STAR, YSF, NXDN, TETRA downlink), Meshtastic / MeshCore, ISM sensors (rtl_433), RDS, SSTV, WEFAX, FT8 / FT4 / WSPR, CW (Morse), NAVTEX and DSC. For anything else, build your own with [signal pipelines](docs/pipeline.md).
@@ -53,6 +53,7 @@ xattr -dr com.apple.quarantine /Applications/OrbitSDR.app
 |---|---|
 | **SDRPlay (API)** (RSP1A, RSP2, RSPdx, RSPduo...) | Antenna port selection, notch filters, Bias-T. Requires the [SDRplay API service](https://www.sdrplay.com/downloads/). |
 | **LibMiriSDR (SDRPlay)** | The same receivers and their clones (RSP1, RSP1A, RSP1B, RSP2, RSPdx, RSPdx-R2, RSPduo, nRSP-ST over USB) with an open source driver, nothing to install. [Details](#libmirisdr-sdrplay-receivers-without-the-api). |
+| **HackRF One / Pro** | Receiving, up to 20 MS/s, nothing to install. New, not tried with a real HackRF yet. [Details](#hackrf-one-and-pro). |
 | **RTL-SDR** | Standard and Direct Sampling (HF) modes, Bias-T, frequency correction (ppm). |
 | **rtl_tcp** | Network RTL-SDR, e.g. a Raspberry Pi next to the antenna. |
 | **Sound card** | Line-in / microphone as a baseband (I/Q) or audio source, e.g. the audio output of a scanner or transceiver. |
@@ -70,6 +71,19 @@ Tested so far on macOS with an RSP1A clone that the official API refuses: every 
 - The driver loads its own firmware into the receiver's RAM, never into its EEPROM. Closing the source restarts the receiver from its ROM, so the official API can use it again. If it doesn't see it, unplug the receiver and plug it in again.
 - **Linux:** the `.deb` installs the udev rules. Otherwise copy `deps/libmirisdr-6/mirisdr.rules` to `/etc/udev/rules.d/` and plug the receiver in again.
 - **Windows:** libusb needs the WinUSB driver for the receiver, installed with [Zadig](https://zadig.akeo.ie/). It replaces SDRplay's driver for that receiver until you reinstall it.
+
+### HackRF One and Pro
+
+**Source Type → HackRF One / Pro** receives with a HackRF One or HackRF Pro (also Jawbreaker and rad1o), with libhackrf built into OrbitSDR. There is no transmitting yet.
+
+**It has only been tested with a simulated HackRF so far:** [reports](https://github.com/krzysztofchojka/OrbitSDR/issues) from real ones are welcome.
+
+- Sample rates from 125 kS/s to 20 MS/s. The HackRF itself always runs at 8 MS/s or more, where its filters work best; lower rates are decimated in software. Up to 2 MS/s the radio is also tuned beside the band you see, so its DC spike in the middle isn't there.
+- Radio Control has the LNA gain (0 to 40 dB), the VGA gain (0 to 62 dB), the RF amplifier (+11 dB), the frequency correction and the Bias-T. The AGC is OrbitSDR's own and sets the LNA and VGA gains; it never touches the RF amplifier. Leave the amplifier off near strong transmitters: its input is easily damaged.
+- The Bias-T puts 3.3 V on the antenna connector while receiving. Switch it on only for an antenna or amplifier that needs it.
+- A HackRF can be used by one program at a time.
+- **Linux:** the `.deb` installs the udev rules. Otherwise copy `deps/hackrf/hackrf.rules` to `/etc/udev/rules.d/` and plug the HackRF in again.
+- **Windows:** if the HackRF isn't found, install the WinUSB driver for it with [Zadig](https://zadig.akeo.ie/).
 
 ## Decoders
 
@@ -138,6 +152,7 @@ OrbitSDR is under active development. macOS on Apple Silicon and Windows with SD
 - **VDL2, FT8 / FT4 / WSPR, CW, NAVTEX and DSC are new and have been tested with generated signals only.** Reports with real signals (and recordings that don't decode) are very welcome.
 - **Digital voice has been tested with a DMR recording (discriminator audio) and generated signals.** dPMR, D-STAR, YSF and NXDN use the same proven library (DSDcc, as in SDRangel) but have not been tried with OrbitSDR yet: recordings are welcome.
 - **The LibMiriSDR source is new**, see [what has been tested](#libmirisdr-sdrplay-receivers-without-the-api).
+- **The HackRF source is new and has only been tested with a simulated HackRF**, see [HackRF One and Pro](#hackrf-one-and-pro).
 - More digital decoders are planned.
 
 Bug reports, recordings of signals that don't decode, and feature requests are very welcome in [Issues](https://github.com/krzysztofchojka/OrbitSDR/issues). If OrbitSDR is useful to you, a ⭐ helps other people find it.
@@ -203,6 +218,10 @@ OrbitSDR does not link against the SDRplay API. It loads the API at run time: th
 
 [libmirisdr-6](https://github.com/BertoldVdb/libmirisdr-6) (GPL-2.0-or-later) is kept in `deps/libmirisdr-6`. The build scripts call `scripts/mirisdr.sh`, which compiles it once into `.cache/`. It needs the libusb-1.0 headers; without them OrbitSDR is built without this source. `ORBITSDR_NO_MIRISDR=1` leaves it out on purpose.
 
+### libhackrf (HackRF)
+
+[libhackrf](https://github.com/greatscottgadgets/hackrf) (BSD 3-Clause) is kept in `deps/hackrf`. The build scripts call `scripts/hackrf.sh`, which compiles it once into `.cache/`. It needs the libusb-1.0 headers; without them OrbitSDR is built without this source. `ORBITSDR_NO_HACKRF=1` leaves it out on purpose.
+
 ### rtl_433 (ISM decoder)
 
 The rtl_433 sources are not stored in this repository. The build scripts call `scripts/rtl433.sh`, which downloads a pinned rtl_433 commit once into `.cache/` and compiles it into a static library. Later builds reuse it. You only need `curl` (or `wget`/`git`), `tar` and a C compiler.
@@ -223,6 +242,6 @@ The rtl_433 sources are not stored in this repository. The build scripts call `s
 
 OrbitSDR is licensed under the [GNU GPL v3](LICENSE).
 
-It uses [SFML](https://www.sfml-dev.org/), [miniaudio](https://miniaud.io/), [librtlsdr](https://osmocom.org/projects/rtl-sdr), [rtl_433](https://github.com/merbanan/rtl_433) (GPL-2.0-or-later), [ft8_lib](https://github.com/kgoba/ft8_lib) (MIT), [DSDcc](https://github.com/f4exb/dsdcc) (Edouard Griffiths F4EXB; GPL v3), [mbevocoder](https://github.com/srcejon/mbevocoder) (Jon Beniston M7RCE; GPL v3, from mbelib and mbelib-neo), [tetra-kit](https://gitlab.com/larryth/tetra-kit) (GPL v3), [Lua](https://www.lua.org/) (MIT), [libmirisdr-6](https://github.com/BertoldVdb/libmirisdr-6) (Bertold Van den Bergh and the earlier libmirisdr authors; GPL-2.0-or-later) and the [SDRplay API](https://www.sdrplay.com/).
+It uses [SFML](https://www.sfml-dev.org/), [miniaudio](https://miniaud.io/), [librtlsdr](https://osmocom.org/projects/rtl-sdr), [rtl_433](https://github.com/merbanan/rtl_433) (GPL-2.0-or-later), [ft8_lib](https://github.com/kgoba/ft8_lib) (MIT), [DSDcc](https://github.com/f4exb/dsdcc) (Edouard Griffiths F4EXB; GPL v3), [mbevocoder](https://github.com/srcejon/mbevocoder) (Jon Beniston M7RCE; GPL v3, from mbelib and mbelib-neo), [tetra-kit](https://gitlab.com/larryth/tetra-kit) (GPL v3), [Lua](https://www.lua.org/) (MIT), [libmirisdr-6](https://github.com/BertoldVdb/libmirisdr-6) (Bertold Van den Bergh and the earlier libmirisdr authors; GPL-2.0-or-later), [libhackrf](https://github.com/greatscottgadgets/hackrf) (Great Scott Gadgets; BSD 3-Clause) and the [SDRplay API](https://www.sdrplay.com/).
 
 The WSPR decoder is a C++ port of wsprd from [WSJT-X](https://wsjt.sourceforge.io/) (K1JT, K9AN; GPL v3), the VDL2 decoder follows [dumpvdl2](https://github.com/szpajder/dumpvdl2) (Tomasz Lemiech; GPL v3) with the Reed-Solomon decoder of Phil Karn's libfec (LGPL). The NAVTEX and DSC decoders follow the ones in [SDRangel](https://github.com/f4exb/sdrangel) (Jon Beniston; GPL v3), the CCIR 476 tables are taken from there.

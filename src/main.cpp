@@ -131,8 +131,8 @@ struct Receiver {
 
     // a short name for the tab
     std::string title() const {
-        static const char* kinds[] = {"File", "RTL-SDR", "SDRplay", "Sound card", "rtl_tcp", "LibMiriSDR"};
-        std::string t = "RX" + std::to_string(id) + "  " + kinds[std::clamp(sourceType, 0, 5)];
+        static const char* kinds[] = {"File", "RTL-SDR", "SDRplay", "Sound card", "rtl_tcp", "LibMiriSDR", "HackRF"};
+        std::string t = "RX" + std::to_string(id) + "  " + kinds[std::clamp(sourceType, 0, 6)];
         long long f = centerFreq;
         if (f > 0) { char b[32]; std::snprintf(b, sizeof(b), "  %.3f", f / 1e6); t += b; }
         return t;
@@ -513,7 +513,7 @@ int main(int argc, char** argv) {
 
     auto modSource = sidebar.addModule("Source / Input");
     auto ddSourceType = std::make_shared<Dropdown>(SIDEBAR_W - 40, 25.0f, font);
-    ddSourceType->setOptions({"File Source", "RTL-SDR", "SDRPlay (API)", "Sound Card (Line-In)", "RTL-TCP (Network)", "LibMiriSDR (SDRPlay)"});
+    ddSourceType->setOptions({"File Source", "RTL-SDR", "SDRPlay (API)", "Sound Card (Line-In)", "RTL-TCP (Network)", "LibMiriSDR (SDRPlay)", "HackRF One / Pro"});
     modSource->addWidget(std::make_shared<Label>("Source Type:", font));
     modSource->addWidget(ddSourceType);
 
@@ -547,6 +547,47 @@ int main(int argc, char** argv) {
         cur->pendingRfGain = v;
     };
 
+    // HackRF: two gains instead of one. With the AGC on they show what it chose
+    auto slHrfLna = std::make_shared<Slider>(SIDEBAR_W - 40, 0.0f, (float)HackRfSource::LNA_MAX, 16.0f, "LNA gain", font);
+    auto slHrfVga = std::make_shared<Slider>(SIDEBAR_W - 40, 0.0f, (float)HackRfSource::VGA_MAX, 16.0f, "VGA gain", font);
+    auto showHackrfGains = [&]() {
+        slHrfLna->setText("LNA gain: " + std::to_string(cur->sd.hw.hackrfLna) + " dB");
+        slHrfVga->setText("VGA gain: " + std::to_string(cur->sd.hw.hackrfVga) + " dB");
+        if (!slHrfLna->isDragging) slHrfLna->setValueSilent((float)cur->sd.hw.hackrfLna);
+        if (!slHrfVga->isDragging) slHrfVga->setValueSilent((float)cur->sd.hw.hackrfVga);
+        slHrfLna->setEnabled(!chkAgc->checked);
+        slHrfVga->setEnabled(!chkAgc->checked);
+    };
+    // to the radio: by hand, or -1 = left to the AGC
+    auto setHackrfGains = [&](bool agcOn) {
+        {
+            std::lock_guard<std::mutex> l(cur->sd.sourceMtx);
+            if (cur->sd.source) {
+                cur->sd.source->setHardwareOption("lna_gain", agcOn ? -1 : cur->sd.hw.hackrfLna);
+                cur->sd.source->setHardwareOption("vga_gain", agcOn ? -1 : cur->sd.hw.hackrfVga);
+            }
+        }
+        showHackrfGains();
+    };
+    slHrfLna->onChange = [&](float v) {   // steps of 8 dB
+        const int db = std::clamp((int)std::lround(v / 8.0f) * 8, 0, HackRfSource::LNA_MAX);
+        if (db == cur->sd.hw.hackrfLna) return;
+        cur->sd.hw.hackrfLna = db;
+        setHackrfGains(false);
+    };
+    slHrfVga->onChange = [&](float v) {   // steps of 2 dB
+        const int db = std::clamp((int)std::lround(v / 2.0f) * 2, 0, HackRfSource::VGA_MAX);
+        if (db == cur->sd.hw.hackrfVga) return;
+        cur->sd.hw.hackrfVga = db;
+        setHackrfGains(false);
+    };
+    auto chkHrfAmp = std::make_shared<Checkbox>("RF amplifier (+11 dB)", font);
+    chkHrfAmp->onToggle = [&](bool b) {
+        cur->sd.hw.hackrfAmp = b;
+        std::lock_guard<std::mutex> l(cur->sd.sourceMtx);
+        if (cur->sd.source) cur->sd.source->setHardwareOption("amp", b ? 1 : 0);
+    };
+
     chkAgc->onToggle = [&](bool b) {
         if (!b) {
             // Switching to manual: carry on from the gain the AGC had chosen, and show it as manual
@@ -562,6 +603,7 @@ int main(int argc, char** argv) {
         cur->sd.rfGain = b ? -1.0f : slGain->currentVal;
         slGain->setEnabled(!b);
         cur->pendingRfGain = b ? -1.0f : slGain->currentVal;
+        if (cur->sourceType == 6) setHackrfGains(b);
     };
     slGain->setEnabled(false);
 
@@ -672,10 +714,19 @@ int main(int argc, char** argv) {
             slGain->maxVal = sourceIdx == 2 ? 30.0f : sourceIdx == 5 ? 100.0f : 50.0f;
             if (slGain->currentVal > slGain->maxVal) slGain->currentVal = slGain->maxVal;
             slGain->updateHandlePos();
-            modRadio->addWidget(slGain);
-            modRadio->addWidget(chkAgc);
+            if (sourceIdx == 6) {
+                modRadio->addWidget(chkAgc);
+                modRadio->addWidget(slHrfLna);
+                modRadio->addWidget(slHrfVga);
+                modRadio->addWidget(chkHrfAmp);
+                chkHrfAmp->checked = cur->sd.hw.hackrfAmp;
+                showHackrfGains();
+            } else {
+                modRadio->addWidget(slGain);
+                modRadio->addWidget(chkAgc);
+            }
         }
-        if (sourceIdx == 1 || sourceIdx == 2 || sourceIdx == 4 || sourceIdx == 5) {
+        if (sourceIdx == 1 || sourceIdx == 2 || sourceIdx == 4 || sourceIdx == 5 || sourceIdx == 6) {
             modRadio->addWidget(slPpm);
             slPpm->setValueSilent((float)cur->sd.hw.ppm);
             slPpm->setText(ppmText(cur->sd.hw.ppm));
@@ -733,6 +784,14 @@ int main(int argc, char** argv) {
             add(f.refOut, chkMiriRef, cur->sd.hw.refOut);
             add(f.portTie, chkMiriTie, cur->sd.hw.portTie);
             add(f.biasT, chkBiasT, cur->sd.hw.biasT);
+        } else if (sourceIdx == 6) {
+            RadioFeatures f;
+            {
+                std::lock_guard<std::mutex> l(cur->sd.sourceMtx);
+                if (cur->sd.source) cur->sd.source->getFeatures(f);
+            }
+            if (f.biasT) modRadio->addWidget(chkBiasT);
+            chkBiasT->checked = cur->sd.hw.biasT;
         }
         sidebar.recalculateLayout();
         sidebar.updateStyle();
@@ -832,6 +891,7 @@ int main(int argc, char** argv) {
             chkAgc->checked = true;
             slGain->setEnabled(false);
             cur->sd.rfGain = -1.0f;
+            cur->pendingRfGain = -1.0f;   // not a gain by hand that still waits to be sent
 
             newSource->setHardwareOption("antenna", cur->sd.hw.antennaIndex);
             newSource->setHardwareOption("lna_state", cur->sd.hw.lnaState);
@@ -907,6 +967,7 @@ int main(int argc, char** argv) {
             chkAgc->checked = true;
             slGain->setEnabled(false);
             cur->sd.rfGain = -1.0f;
+            cur->pendingRfGain = -1.0f;   // not a gain by hand that still waits to be sent
 
             const GlobalHwState& hw = cur->sd.hw;
             newSource->setHardwareOption("antenna", hw.antennaIndex);
@@ -920,8 +981,43 @@ int main(int argc, char** argv) {
             newSource->setHardwareOption("ppm", hw.ppm);
         }
 
+        else if (sourceIdx == 6) {
+            if (rateIdx < 0 || rateIdx >= (int)HACKRF_SAMPLE_RATES.size()) rateIdx = 0;
+            targetRate = HACKRF_SAMPLE_RATES[rateIdx];
+            auto hackrf = std::make_shared<HackRfSource>();
+            ddRate->setOptions(HACKRF_SAMPLE_RATES_TXT);
+            ddRate->setSelection(rateIdx);
+            success = hackrf->open(deviceID, targetRate);
+            newSource = hackrf;
+
+            if (cur->centerFreq < 100000) cur->centerFreq = 97800000;   // the HackRF Pro receives from 100 kHz
+            freqVFO.setFrequency(cur->centerFreq);
+            newSource->setCenterFrequency(cur->centerFreq);
+            {
+                std::lock_guard<std::mutex> l(cur->sd.mtx);
+                cur->sd.tunedFreqPercent = 0.5;
+                cur->sd.viewCenterPct = 0.5;
+                cur->sd.centerFreq = cur->centerFreq;
+            }
+            slGain->setLimits(0.0f, (float)(HackRfSource::LNA_MAX + HackRfSource::VGA_MAX));
+            chkAgc->checked = true;
+            slGain->setEnabled(false);
+            cur->sd.rfGain = -1.0f;
+            cur->pendingRfGain = -1.0f;   // not a gain by hand that still waits to be sent
+
+            const GlobalHwState& hw = cur->sd.hw;
+            newSource->setHardwareOption("amp", hw.hackrfAmp ? 1 : 0);
+            newSource->setHardwareOption("bias_t", hw.biasT ? 1 : 0);
+            newSource->setHardwareOption("ppm", hw.ppm);
+        }
+
         if (!success && sourceIdx != 0) {
-            if (!quietSourceErrors) showPopup("Error", sourceIdx == 5 ?
+            if (!quietSourceErrors) showPopup("Error", sourceIdx == 6 ?
+                "Could not open the HackRF.\n\n"
+                "- It can be used by one program at a time: close other tabs or programs that use it.\n"
+                "- Unplug it and plug it in again.\n"
+                "- Linux: it needs the udev rules (see the readme). Windows: it needs the WinUSB driver (Zadig)."
+                : sourceIdx == 5 ?
                 "Could not open the receiver with LibMiriSDR.\n\n"
                 "- It can be used by one program at a time: close SDRuno, SDRconnect and other tabs or programs that use it "
                 "(also through the SDRplay API).\n"
@@ -935,8 +1031,8 @@ int main(int argc, char** argv) {
             std::lock_guard<std::mutex> lock(cur->sd.sourceMtx);
             cur->sd.source = newSource;
         }
-        if (sourceIdx == 5) updateRadioControls(5);   // now it is known what the board has
-        if ((sourceIdx >= 1 && sourceIdx <= 3) || sourceIdx == 5) { cur->openType = sourceIdx; cur->openDevice = deviceID; }
+        if (sourceIdx >= 5) updateRadioControls(sourceIdx);   // now it is known what the board has
+        if ((sourceIdx >= 1 && sourceIdx <= 3) || sourceIdx >= 5) { cur->openType = sourceIdx; cur->openDevice = deviceID; }
         // Sound card and mono WAV files are audio, everything else is I/Q (the user can change it)
         if (applyInputType) applyInputType(newSource && newSource->isAudio());
 
@@ -1072,6 +1168,14 @@ int main(int argc, char** argv) {
 #endif
     };
 
+    auto explainNoHackrf = [&]() {
+#ifdef ENABLE_HACKRF
+        showPopup("HackRF", "No HackRF found on the USB.\n\nCheck the USB cable (some only charge), then press Refresh Device List.");
+#else
+        showPopup("HackRF", "This OrbitSDR was built without libhackrf (the libusb-1.0 headers were missing).");
+#endif
+    };
+
     // The receiver (other than the shown one) that has this device open, or nullptr
     auto deviceUser = [&](int type, const std::string& id) -> Receiver* {
         for (auto& r : receivers)
@@ -1124,6 +1228,10 @@ int main(int argc, char** argv) {
                 cur->cachedDevices = LibMiriSource::getDeviceList();
                 if (cur->cachedDevices.empty() && !quietSourceErrors) explainNoMiri();
             }
+            else if (idx == 6) {
+                cur->cachedDevices = HackRfSource::getDeviceList();
+                if (cur->cachedDevices.empty() && !quietSourceErrors) explainNoHackrf();
+            }
 
             for(auto& d : cur->cachedDevices) names.push_back(d.name);
             if (names.empty()) names.push_back("No Devices Found");
@@ -1175,6 +1283,10 @@ int main(int argc, char** argv) {
         else if (idx == 5) {
             cur->cachedDevices = LibMiriSource::getDeviceList();
             if (cur->cachedDevices.empty()) explainNoMiri();
+        }
+        else if (idx == 6) {
+            cur->cachedDevices = HackRfSource::getDeviceList();
+            if (cur->cachedDevices.empty()) explainNoHackrf();
         }
 
         std::vector<std::string> names;
@@ -1918,6 +2030,7 @@ int main(int argc, char** argv) {
     cur->sd.hw.hfDirect = settingsMgr.getBool("hw_hf_direct", false);
     cur->sd.hw.refOut = settingsMgr.getBool("hw_ref_out", false);
     cur->sd.hw.portTie = settingsMgr.getBool("hw_port_tie", false);
+    cur->sd.hw.hackrfAmp = settingsMgr.getBool("hw_hackrf_amp", false);
 
     int savedSourceIdx = settingsMgr.getInt("source_type", 0);
     if (savedSourceIdx != 0) {
@@ -2129,6 +2242,7 @@ int main(int argc, char** argv) {
             else std::snprintf(b, sizeof(b), "RF Gain (dB): %d", (int)r->gain);
             slGain->setText(b);
         }
+        if (r->sourceType == 6) showHackrfGains();
         // demodulator and display (kept in the receiver's SharedData)
         Mode m; float bw, sq, minDb, maxDb, zoom; bool st, rds, rec, play; RecMode rm; std::string recPath;
         double pct;
@@ -2406,7 +2520,7 @@ int main(int argc, char** argv) {
             { std::lock_guard<std::mutex> l(r->sd.mtx); r->sd.centerFreq = f; }
             r->hostText = settingsMgr.getString(k + "host", txtHost->getText());
             txtHost->setText(r->hostText);
-            const int type = std::clamp(settingsMgr.getInt(k + "source_type", 0), 0, 5);
+            const int type = std::clamp(settingsMgr.getInt(k + "source_type", 0), 0, 6);
             std::string devHex = settingsMgr.getString(k + "device", "");
             if (!devHex.empty() && devHex[0] == 'x') devHex.erase(0, 1);   // "x": keeps it a string in the file
             const std::string devId = fromHex(devHex);
@@ -2419,11 +2533,12 @@ int main(int argc, char** argv) {
                 ddRate->setOptions(RTL_SAMPLE_RATES_TXT);
                 ddRate->setSelection(std::min(rateIdx, (int)RTL_SAMPLE_RATES_TXT.size() - 1));
                 refreshSourceUI();
-            } else if ((type >= 1 && type <= 3) || type == 5) {
+            } else if ((type >= 1 && type <= 3) || type >= 5) {
                 ddSourceType->setSelection(type);
                 r->cachedDevices = type == 1 ? RtlSdrSource::getDeviceList()
                                  : type == 2 ? SdrPlaySource::getDeviceList()
-                                 : type == 5 ? LibMiriSource::getDeviceList() : AudioCaptureSource::getDeviceList();
+                                 : type == 5 ? LibMiriSource::getDeviceList()
+                                 : type == 6 ? HackRfSource::getDeviceList() : AudioCaptureSource::getDeviceList();
                 std::vector<std::string> names;
                 int found = -1;
                 for (size_t d = 0; d < r->cachedDevices.size(); d++) {
@@ -2592,6 +2707,7 @@ int main(int argc, char** argv) {
                 autoGainDb = cur->sd.source->getAutoGainDb();
                 adcOverload = cur->sd.source->getOverloadFraction();
                 agcLimitedByRds = cur->sd.source->isAgcLimited();
+                if (chkAgc->checked) cur->sd.source->getGainStages(cur->sd.hw.hackrfLna, cur->sd.hw.hackrfVga);
             }
         }
         if (!(hwSampleRate > 0.0)) hwSampleRate = 2e6;   // no source open: keep the scale math finite
@@ -2605,6 +2721,7 @@ int main(int argc, char** argv) {
                 agcText = b;
             }
             if (slGain->label.getString() != agcText) slGain->setText(agcText);
+            if (cur->sourceType == 6) showHackrfGains();
         }
 
         // RTL-TCP: detect that the server dropped the connection and reset the UI
@@ -4708,6 +4825,7 @@ int main(int argc, char** argv) {
     saveMgr.set("hw_hf_direct", cur->sd.hw.hfDirect);
     saveMgr.set("hw_ref_out", cur->sd.hw.refOut);
     saveMgr.set("hw_port_tie", cur->sd.hw.portTie);
+    saveMgr.set("hw_hackrf_amp", cur->sd.hw.hackrfAmp);
     saveMgr.set("rtltcp_host", txtHost->getText());
     satTracker.saveSettings(saveMgr);
     mapWindow.saveSettings(saveMgr);

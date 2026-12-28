@@ -1,0 +1,70 @@
+#pragma once
+// =====================================================================
+//  AGC in software for radios without one of their own, set by one total
+//  gain in dB (LibMiriSource, HackRfSource). It looks at ~50 ms windows of
+//  samples and keeps their level around a target: low enough for a new
+//  strong signal, well above the converter's quantisation noise.
+// =====================================================================
+
+#include <atomic>
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+
+class SoftGainAgc {
+public:
+    const int maxDb, startDb;                    // the gain goes from 0 to maxDb
+    std::atomic<int> gainDb;                     // the gain it wants
+    std::atomic<bool> burstMode {false};         // see RtlSoftAgc: judge the noise floor, not the packets
+    std::atomic<float> overload {0.0f};          // smoothed fraction of clipped samples
+
+    explicit SoftGainAgc(int maxGain = 100, int startGain = 50, float targetDbfs = -28.0f)
+        : maxDb(maxGain), startDb(startGain), gainDb(startGain), target(targetDbfs) {}
+
+    void reset() { n = clipped = 0; sum = 0.0; holdoff = 2; winCount = 0; overload = 0.0f; }
+
+    // interleaved I/Q, full scale 1.0
+    void analyse(const float* iq, size_t values, double rate, bool enabled) {
+        for (size_t i = 0; i < values; i++) {
+            const float v = iq[i];
+            if (v >= CLIP || v <= -CLIP) clipped++;
+            sum += (double)v * v;
+        }
+        n += values;
+        if ((double)n < rate * 2.0 * 0.05) return;
+        const float clipFrac = (float)((double)clipped / (double)n);
+        const float rmsDb = (float)(10.0 * std::log10(sum / (double)n * 2.0 + 1e-12));   // a full scale carrier = 0 dBFS
+        n = clipped = 0; sum = 0.0;
+        overload = 0.7f * overload.load() + 0.3f * clipFrac;
+        if (!enabled) { winCount = 0; return; }
+        if (holdoff > 0) { holdoff--; return; }
+
+        float level = rmsDb, clip = clipFrac;
+        if (burstMode) {   // the quietest window of a second
+            if (winCount == 0 || rmsDb < winRms) { winRms = rmsDb; winClip = clipFrac; }
+            if (++winCount < BURST_WINDOWS) return;
+            level = winRms; clip = winClip;
+        }
+        winCount = 0;
+
+        int step = 0;
+        const float err = level - target;
+        if (clip > 0.0001f) step = -std::max(clip > 0.01f ? 12 : 6, (int)std::min(err, 20.0f));
+        else if (err > DEADBAND_DB) step = -(int)std::min(err, 12.0f);
+        else if (err < -DEADBAND_DB) step = (int)std::min(-err * 0.5f, 6.0f);
+        const int next = std::clamp(gainDb.load() + step, 0, maxDb);
+        if (next == gainDb) return;
+        gainDb = next;
+        holdoff = 3;   // the control thread's delay, and samples still on their way
+    }
+
+private:
+    static constexpr float CLIP = 0.985f;   // 8-bit samples end at 127/128
+    static constexpr float DEADBAND_DB = 6.0f;
+    static constexpr int BURST_WINDOWS = 20;
+    const float target;
+    size_t n = 0, clipped = 0;
+    double sum = 0.0;
+    int holdoff = 2, winCount = 0;
+    float winRms = 0.0f, winClip = 0.0f;
+};

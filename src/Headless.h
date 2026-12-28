@@ -14,7 +14,8 @@
 //  SPEC:  none (only the chain's own sources: generators, File source,
 //         UDP / TCP / ZeroMQ), file:PATH (a recording: WAV, SigMF, raw),
 //         rtl_tcp://HOST:PORT, rtlsdr[:INDEX], sdrplay[:SERIAL],
-//         mirisdr[:USB-PORT] (an RSP with the open source driver, e.g. mirisdr:1:3)
+//         mirisdr[:USB-PORT] (an RSP with the open source driver, e.g. mirisdr:1:3),
+//         hackrf[:SERIAL] (the end of the serial number is enough)
 //         (--hw NAME=VALUE: a radio option, e.g. antenna=1 for the RSPdx's port B).
 //  The source's I/Q goes to the chain's Channel input, cut to a channel
 //  (--chan-offset / --chan-width, like the orange Analyzer channel) or
@@ -149,11 +150,12 @@ inline int run(const Options& o, Capture* cap, std::string& err) {
         if (!rec.open(path, 0, o.rate > 0 ? o.rate : 0)) { err = rec.err; return 2; }
         kind = File; rate = rec.rate;
     } else if (spec.rfind("rtl_tcp://", 0) == 0 || spec.rfind("rtlsdr", 0) == 0 || spec.rfind("sdrplay", 0) == 0 ||
-               spec.rfind("mirisdr", 0) == 0) {
-        const bool tcp = spec[3] == '_', play = spec[0] == 's', miri = spec[0] == 'm';
+               spec.rfind("mirisdr", 0) == 0 || spec.rfind("hackrf", 0) == 0) {
+        const bool tcp = spec[3] == '_', play = spec[0] == 's', miri = spec[0] == 'm', hackrf = spec[0] == 'h';
         std::string id;
         if (play) { dev.reset(new SdrPlaySource()); id = spec.size() > 8 ? spec.substr(8) : std::string(); }
         else if (miri) { dev.reset(new LibMiriSource()); id = spec.size() > 8 ? spec.substr(8) : std::string(); }
+        else if (hackrf) { dev.reset(new HackRfSource()); id = spec.size() > 7 ? spec.substr(7) : std::string(); }
         else if (tcp) { dev.reset(new RtlTcpSource()); id = spec.substr(10); }
         else { dev.reset(new RtlSdrSource()); id = spec.size() > 7 ? spec.substr(7) : std::string("0"); }
         if (!dev->open(id, (uint32_t)(o.rate > 0 ? o.rate : 2048000))) { err = "cannot open " + spec; return 2; }
@@ -166,7 +168,7 @@ inline int run(const Options& o, Capture* cap, std::string& err) {
         }
         dev->start();
         kind = Device; rate = dev->getSampleRate();
-    } else if (spec != "none") { err = "unknown --source " + spec + " (none, file:PATH, rtl_tcp://HOST:PORT, rtlsdr[:N], sdrplay[:SERIAL], mirisdr[:USB-PORT])"; return 2; }
+    } else if (spec != "none") { err = "unknown --source " + spec + " (none, file:PATH, rtl_tcp://HOST:PORT, rtlsdr[:N], sdrplay[:SERIAL], mirisdr[:USB-PORT], hackrf[:SERIAL])"; return 2; }
 
     NarrowChannel nc;
     const bool cut = o.chanWidth > 0 && kind != None;
@@ -355,10 +357,11 @@ inline void usage() {
         "  orbitsdr --run CHAIN [options]     run a pipeline without the window\n"
         "      CHAIN                 a chain file (.json), or a saved chain's / preset's name\n"
         "      --source SPEC         none | file:PATH | rtl_tcp://HOST:PORT | rtlsdr[:INDEX] | sdrplay[:SERIAL]\n"
-        "                            | mirisdr[:USB-PORT] (an RSP without the SDRplay API)   (default none)\n"
+        "                            | mirisdr[:USB-PORT] (an RSP without the SDRplay API) | hackrf[:SERIAL]   (default none)\n"
         "      --hw NAME=VALUE       a radio option (antenna=0/1/2 on an RSPdx: port A/B/C; bias_t=1; ppm=N;\n"
         "                            lna_state=0..27 with --gain on an SDRplay: more = less gain, for strong signals;\n"
-        "                            mirisdr: fm_notch, dab_notch, attenuator=DB, direct_sampling, ref_out, port_tie)\n"
+        "                            mirisdr: fm_notch, dab_notch, attenuator=DB, direct_sampling, ref_out, port_tie;\n"
+        "                            hackrf: amp=1, lna_gain=0..40, vga_gain=0..62 instead of --gain)\n"
         "      --freq HZ             radio frequency (tunes the radio; tags the stream)\n"
         "      --rate S/s            radio sample rate (or the rate of a raw recording)\n"
         "      --gain DB             radio gain (default: automatic)\n"
