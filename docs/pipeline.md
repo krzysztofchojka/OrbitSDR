@@ -2465,6 +2465,8 @@ Works on the ciphertext frames in the same pipeline, as a lesson in why short ke
 | `wpm` | ID speed | 20 wpm | 5 .. 50 wpm |
 | `serial` | Serial number (empty: any) | "" | text |
 
+See "Power and not damaging the HackRF" above: the gains are safe to sweep; a proper 50 ohm antenna or a dummy load is what protects the radio. A thermal auto-stop (85 C) works only with a recent libhackrf and firmware (API >= 1.13).
+
 ### Code
 
 #### Script (Lua)  (`script`)
@@ -2619,6 +2621,24 @@ up to about 1.7 MHz wide.
   radios for those. No identification goes out in the middle of a long transmission, and none at
   the end when the time limit stops it.
 - **No frequency is refused.** The block only names aviation, satellite navigation and distress channels.
+- **Power and not damaging the HackRF.** A HackRF One / Pro makes only a few milliwatts to about
+  30 mW (roughly -10 to +15 dBm, strongest at the low end, with the amplifier on); it does **not**
+  make 100 mW - for that you need an external power amplifier (and then nothing here protects that
+  amplifier). *TX gain* (0 - 47 dB) and the *Amplifier* (about +11 dB) are inside the chips' rated
+  range and are clamped, so sweeping them does not harm the radio. What does harm it:
+  - **Transmitting into no antenna, or a badly matched one (high SWR).** The reflected power can
+    kill the output stage, especially with the amplifier on. Always connect a proper 50 ohm antenna,
+    or a dummy load / attenuator. The software cannot measure SWR - this is on you.
+  - **External RF or static into the antenna port** (another transmitter nearby, ESD): the front
+    end dies above about +10 dBm in. Don't transmit next to the port; discharge static first.
+  - **Heat** on long continuous transmissions with the amplifier on: give it breaks.
+  What the program does for you: it clamps the gains and the digital level, stops after *Stop after*,
+  stops if the pipeline stalls or the program dies, warns when the amplifier is on (*use an antenna
+  or a 50 ohm load*), and - **only with a recent libhackrf and firmware (USB API >= 1.13)** - reads
+  the die temperature and stops at 85 C. Older firmware (for example a HackRF Pro reporting API
+  1.09) does not report temperature, so there the time limit and a proper antenna are your safety
+  net. On the amateur bands this is max a few tens of mW; 88 MHz is the broadcast band, not amateur -
+  keep that to the chamber or a dummy load.
 - A HackRF either receives or transmits: a receiver tab using it has to be closed first.
 - Transmitting needs a licence or a band and power free to use, a cable with an attenuator, or a
   shielded room. That is the operator's responsibility.

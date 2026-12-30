@@ -82,6 +82,10 @@ _hackrf_main() {
     fi
     HACKRF_LIB="$bdir/libhackrf.a $usb_l -lpthread"
     HACKRF_FLAGS="-DENABLE_HACKRF -I$src"
+    # newer libhackrf can read the die temperature: a thermal auto-stop then protects the hardware
+    if grep -q "hackrf_read_temperature" "$src/hackrf.h" 2>/dev/null; then
+        HACKRF_FLAGS="$HACKRF_FLAGS -DHAVE_HACKRF_TEMPERATURE"
+    fi
     return 0
 }
 

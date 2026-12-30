@@ -32,6 +32,11 @@
 #include "RingBuffer.h"
 #ifdef ENABLE_HACKRF
 #include <hackrf.h>
+#ifdef HAVE_HACKRF_TEMPERATURE
+// present in newer libhackrf; declared here so the build works whether or not the vendored
+// header has it yet (scripts/hackrf.sh only sets HAVE_HACKRF_TEMPERATURE when the symbol exists)
+extern "C" int hackrf_read_temperature(hackrf_device* device, int8_t* temperature_c);
+#endif
 #endif
 
 // Any-ratio polyphase resampler (complex); the ratio may be changed a little while running
@@ -181,6 +186,9 @@ public:
     double bufferMs() { return 1000.0 * ring.available() / MID_RATE; }
     long long gaps() const { return underruns; }
     long long tooLoud() const { return clipped; }
+    // the die temperature in C, or -1000 when the firmware doesn't report it (stops by itself at TEMP_STOP)
+    int temperature() const { return tempC.load(); }
+    static constexpr int tempStop() { return TEMP_STOP; }
     std::string lastError() { std::lock_guard<std::mutex> l(m); return error; }
     std::string radio() { std::lock_guard<std::mutex> l(m); return name; }
     // once after a transmission ended by itself (an error, the time limit)
@@ -193,6 +201,7 @@ private:
     static constexpr long long WATCHDOG_MS = 1000;
     static inline int warmRx = 100, warmTx = 0;
     static constexpr int TAIL_BUFFERS = 6;   // silent ones after the end: the signal has left the USB queue then
+    static constexpr int TEMP_STOP = 85;     // die temperature (C) that stops a transmission (firmware API >= 0x0113 only)
 
     std::mutex m;
     std::condition_variable cv;
@@ -202,6 +211,8 @@ private:
     std::atomic<State> state {State::Off};
     std::atomic<bool> ended {false};
     std::atomic<long long> fed {0}, onAirSince {0}, underruns {0}, clipped {0};
+    std::atomic<int> tempC {-1000};   // last die temperature (C), -1000 = not read (old firmware)
+    uint16_t apiVersion = 0;
     std::thread th;
 
     // the caller's side of the buffer
@@ -291,6 +302,7 @@ private:
         hackrf_board_id_read(dev, &board);
         uint16_t api = 0;
         hackrf_usb_api_version_read(dev, &api);
+        apiVersion = api;
         { std::lock_guard<std::mutex> l(m); name = hackrf_board_id_name((hackrf_board_id)board); }
         const double bw = std::max(1750000.0, 2.0 * std::fabs(s.loOffsetHz) + 1000000.0);
         bool ok = hackrf_set_sample_rate(dev, HW_RATE) == HACKRF_SUCCESS;
@@ -350,7 +362,7 @@ private:
         fillAvg = TARGET;
         filling = true; draining = false; tail = 0;
         last = err = CF(0, 0); rot = {1, 0};
-        underruns = 0; clipped = 0;
+        underruns = 0; clipped = 0; tempC = -1000;
         streaming = true;
         if (hackrf_start_tx(dev, txCallback, this) != HACKRF_SUCCESS) { closeRadio(true); return "the HackRF didn't start transmitting"; }
         apply();
@@ -359,7 +371,7 @@ private:
         fed = nowMs();
         { std::lock_guard<std::mutex> l(m); if (on) state = State::OnAir; else state = State::Ending; }
 
-        long long drainSince = 0;
+        long long drainSince = 0, lastTemp = 0;
         for (;;) {
             bool run, now;
             {
@@ -376,6 +388,21 @@ private:
             if (run && !draining) {
                 if (t - fed > WATCHDOG_MS) { e = "stopped: the pipeline doesn't run"; break; }
                 if (t - onAirSince > s.maxSeconds * 1000.0) { e = "stopped: the time limit"; break; }
+                // the die temperature, where the library and firmware report it (newer libhackrf,
+                // firmware API >= 0x0113): stop before it cooks. HAVE_HACKRF_TEMPERATURE is set by
+                // scripts/hackrf.sh when the vendored library has the call.
+#ifdef HAVE_HACKRF_TEMPERATURE
+                if (apiVersion >= 0x0113 && t - lastTemp > 2000) {
+                    lastTemp = t;
+                    int8_t tc = 0;
+                    if (hackrf_read_temperature(dev, &tc) == HACKRF_SUCCESS) {
+                        tempC = tc;
+                        if (tc >= TEMP_STOP) { char b[56]; std::snprintf(b, sizeof(b), "stopped: too hot (%d C) - let it cool down", tc); e = b; break; }
+                    }
+                }
+#else
+                (void)lastTemp; (void)apiVersion;
+#endif
                 apply();
             } else {
                 if (!draining) { state = State::Ending; drainSince = t; draining = true; }

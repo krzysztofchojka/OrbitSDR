@@ -803,6 +803,9 @@ public:
         if (qRate > 0 && queue.size() - qPos > qRate * 0.1) { std::snprintf(b, sizeof(b), ", %.1f s waiting", (queue.size() - qPos) / qRate); s += b; }
         if (lost) s += ", too much signal: some not sent";
         if (tx.tooLoud()) s += ", too loud: clipped";
+        const int tc = tx.temperature();
+        if (tc > -200) { std::snprintf(b, sizeof(b), ", %d C%s", tc, tc >= HackRfTx::tempStop() - 10 ? " (hot!)" : ""); s += b; }
+        if (choice("amp") == 1) s += " - amp on: use an antenna or a 50 ohm load";
         return s;
     }
     void drawView(const Draw& d, const sf::FloatRect& r) override {
