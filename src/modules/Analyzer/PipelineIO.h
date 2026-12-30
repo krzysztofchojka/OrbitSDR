@@ -801,7 +801,7 @@ public:
     FileSourceBlock() {
         type = "filesrc"; title = "File source (I/Q / audio)"; category = "Sources";
         setOuts({{"I/Q", PT::IQ}, {"real", PT::Real}});
-        addText("path", "File", "");
+        addText("path", "File", "").browse = []() { return hooks().openFileDialog ? hooks().openFileDialog() : std::string(); };
         std::vector<std::string> fm = {"auto (WAV, SigMF, by extension)"};
         for (size_t i = 0; i + 1 < rawFmtNames().size(); i++) fm.push_back(rawFmtNames()[i]);
         addChoice("fmt", "Format", fm);
@@ -813,13 +813,8 @@ public:
     bool finished() const { return ended || (!ok && openVersion >= 0); }
     std::vector<std::string> buttons() const override { return {"Open file...", "Restart"}; }
     void onButton(int i) override {
-        if (i == 0) {
-            if (!hooks().openFileDialog) return;
-            const std::string p = hooks().openFileDialog();
-            if (p.empty()) return;
-            for (auto& pr : params) if (pr.key == "path") pr.text = p;
-            paramVersion++; wantsSave = true;
-        } else { rd.rewind(); ended = false; }
+        if (i == 0) wantBrowse = "path";
+        else { rd.rewind(); ended = false; }
     }
     std::string status() const override {
         if (!ok) return msg.empty() ? "choose a file (Open file...)" : msg;

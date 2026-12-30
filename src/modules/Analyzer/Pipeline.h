@@ -24,6 +24,8 @@
 #include <chrono>
 #include <cstring>
 #include "../../DSP.h"
+#include "../../miniaudio.h"          // Audio in: the microphone, WAV / MP3 / FLAC files (PipelineTx.h)
+#include "../../HackRfTx.h"           // HackRF transmitter
 #include "../../PlatformUtils.h"     // getExecutableDir (where the preset files are)
 #include "../../NativeDialogs.h"      // openWithDefaultApp (the Script block's "Edit code")
 #include "../../../deps/lua/lua.h"    // the Script block (PipelineScript.h); Lua itself: LuaImpl.h
@@ -115,6 +117,7 @@ struct EditorHooks {
     std::function<void(int stream)> audioClose;
     // the receivers a Channel input can take: "RX1  RTL-SDR  101.700" ... (the first word is the key)
     std::function<std::vector<std::string>()> receivers;
+    std::function<std::string()> openAudioDialog;                                     // Audio in: WAV / MP3 / FLAC
     std::function<std::string()> openFileDialog;                                      // File source: a recording ("" = cancelled)
     // Tune block: put receiver `rx`'s Analyzer channel on freqHz, widthHz wide (retuning the
     // radio when it is outside the band); doppler: the map's satellite tracking moves that
@@ -139,6 +142,7 @@ struct Param {
     std::vector<std::string> fixed;
     bool keyFirstWord = false;      // the same entry when the first word matches ("RX1  ..." stays RX1)
     bool hidden = false;            // saved, but not listed on the block (a Script's code: edited outside)
+    std::function<std::string()> browse;   // a file's path: a click opens this dialog ("" = cancelled), right-click: typed by hand
     bool multiline = false;         // a text of several lines (Shift+Enter: a new line)
     // shown only while the choice parameter `showKey` has one of the values in showWhen
     std::string showKey;
@@ -212,6 +216,13 @@ struct Draw {
     }
 };
 
+// The key of a chain's transmitters (PipelineTx.h). Used with the pipeline's mtx held; never saved
+struct TxKey {
+    bool on = false;          // pressed: the sound sources and the transmitters run
+    int transmitters = 0;     // how many the chain has
+    bool onAir = false;       // a transmitter is ready for samples
+};
+
 // ---------------------------------------------------------------------
 //  Block base
 // ---------------------------------------------------------------------
@@ -224,10 +235,13 @@ public:
     std::vector<Port> ins, outs;
     std::vector<Stream> out;
     AudioRing* audio = nullptr;
+    TxKey* key = nullptr;          // the chain's (set by the pipeline)
+    bool isTransmitter = false;
     bool removable = true;
     int paramVersion = 0;          // bumped by the editor on every change
     double tick = 0.0;             // seconds this process() call stands for (generators)
     std::string warning;           // set by the pipeline: an input of the wrong kind (shown red)
+    std::string wantBrowse;        // set by the block: the editor opens this parameter's `browse` dialog (never with mtx held)
     bool wantsSave = false;        // the block changed a parameter itself (a Script's code edited outside): the editor saves
     int maxIns = 0;                // > 1: a free input appears for every wire connected (up to this many)
     bool isDelay = false;          // a Delay: a feedback loop may pass through it (see Pipeline::runLoop)
@@ -1382,6 +1396,7 @@ public:
 #include "PipelinePlugin.h"    // Plugin (native): a block in a .dll / .so (src/sdk/orbitsdr_plugin.h)
 #include "PipelineFec.h"       // general FEC: Viterbi (any K / rate / puncturing), RS (any n, k), BCH, Golay, interleaver, BER
 #include "PipelineDsp2.h"      // Resample I/Q, Channel (xlating FIR), FLL band-edge, equalizer, GFSK demodulator
+#include "PipelineTx.h"        // transmitting: audio in, voice modulator, HackRF
 #include "PipelineNotes.h"     // Comment: a note on the canvas (how a chain is used)
 
 // ---------------------------------------------------------------------
@@ -1395,7 +1410,7 @@ inline const std::vector<BlockInfo>& blockList() {
         {"srciq", "Signal source (I/Q)", "Sources"}, {"srcreal", "Signal source (real)", "Sources"},
         {"noiseiq", "Noise source (I/Q)", "Sources"}, {"noisereal", "Noise source (real)", "Sources"},
         {"bitsrc", "Bit source (random / PRBS)", "Sources"}, {"patsrc", "Pattern source", "Sources"}, {"msgsrc", "Message source", "Sources"},
-        {"filesrc", "File source (I/Q / audio)", "Sources"}, {"udpsrc", "UDP receive", "Sources"}, {"tcpsrc", "TCP client (receive)", "Sources"},
+        {"filesrc", "File source (I/Q / audio)", "Sources"}, {"audioin", "Audio in (microphone / file)", "Sources"}, {"udpsrc", "UDP receive", "Sources"}, {"tcpsrc", "TCP client (receive)", "Sources"},
         {"zmqsub", "ZeroMQ SUB (receive)", "Sources"}, {"tune", "Tune (the decoder's frequency, Doppler)", "Sources"},
         // arithmetic and types
         {"add", "Add  (a + b)", "Math"}, {"sub", "Subtract  (a - b)", "Math"}, {"mul", "Multiply  (a x b)", "Math"},
@@ -1425,7 +1440,7 @@ inline const std::vector<BlockInfo>& blockList() {
         {"fll", "FLL band-edge (coarse carrier)", "Sync"}, {"equalizer", "Equalizer (CMA / LMS)", "Sync"},
         // the transmitter's side
         {"levels", "Bits to levels (NRZ, 4-level ...)", "Modulate"}, {"psk", "Bits to PSK / QAM symbols", "Modulate"},
-        {"fmmod", "FM modulator", "Modulate"}, {"ammod", "AM modulator", "Modulate"},
+        {"fmmod", "FM modulator", "Modulate"}, {"ammod", "AM modulator", "Modulate"}, {"voicemod", "Voice modulator (FM, AM, SSB)", "Modulate"},
         {"convenc", "Convolutional encoder (K=7, 1/2)", "Modulate"}, {"hdlcframer", "HDLC framer", "Modulate"},
         {"loramod", "LoRa modulator", "Modulate"}, {"convenc2", "Convolutional encoder (any K, rate, puncturing)", "Modulate"},
         // bits
@@ -1440,7 +1455,7 @@ inline const std::vector<BlockInfo>& blockList() {
         {"crc", "CRC check / append", "Frames"}, {"slice", "Bytes of a frame (from, count)", "Frames"}, {"xorbytes", "XOR bytes with a key", "Frames"}, {"rs", "Reed-Solomon (255,223)", "Frames"},
         {"rs2", "Reed-Solomon (any n, k; encode / decode)", "Frames"},
         {"ccsds", "CCSDS packets (from VCDU)", "Frames"}, {"msumr", "Meteor MSU-MR image", "Frames"},
-        {"lenpkt", "Packets by a length field", "Frames"}, {"fields", "Telemetry fields (decode a frame)", "Frames"},
+        {"lenpkt", "Packets by a length field", "Frames"}, {"pktbuild", "Packet builder (preamble, sync, length)", "Frames"}, {"fields", "Telemetry fields (decode a frame)", "Frames"},
         // pictures
         {"raster", "Raster lines", "Image"}, {"linesync", "Line sync (pattern) -> lines", "Image"},
         {"framelines", "Frame -> image line (N-bit samples)", "Image"},
@@ -1460,6 +1475,7 @@ inline const std::vector<BlockInfo>& blockList() {
         {"keysrc", "Key source", "Crypto"}, {"cipher", "Cipher (AES)", "Crypto"}, {"xorbrute", "Brute force (XOR key)", "Crypto"},
         // outputs
         {"audio", "Audio out (speaker / sound card)", "Sinks"}, {"wavsink", "WAV file (record)", "Sinks"}, {"bytesink", "Byte file (record)", "Sinks"},
+        {"hackrftx", "HackRF transmitter", "Sinks"},
         // files and the network
         {"msglog", "Message log", "Network"}, {"mapsink", "Position to map", "Network"}, {"jsonout", "JSON lines (stdout / file)", "Network"},
         {"udpsink", "UDP send", "Network"}, {"tcpsink", "TCP server (send)", "Network"}, {"zmqpub", "ZeroMQ PUB (send)", "Network"},
@@ -1526,6 +1542,7 @@ inline const char* blockTags(const std::string& t) {
         {"fsktones", "fsk tone detector goertzel mark space afsk dtmf wykrywanie tonow"},
         {"lora", "lora chirp css spread spectrum semtech sx1276 sx1278 sx1262 llcc68 ebyte e22 e32 e220 rfm95 lorawan meshtastic ttn spreading factor iot telemetria modul radiowy"},
         {"loramod", "lora modulator transmitter chirp css test loopback semtech nadajnik"},
+        {"pktbuild", "packet builder frame preamble sync word length header own protocol transmitter framer wlasny protokol ramka preambula nadajnik"},
         {"lenpkt", "packet length field byte cc1101 sx1276 fsk rfm69 si4463 variable length frame sync payload pakiet dlugosc ramki telemetria"},
         {"fields", "telemetry fields decode bytes integer uint16 int16 float little big endian scale parse sensor value temperature voltage telemetria pola dekodowanie czujnik"},
         {"matrix", "stereo matrix l r left right mpx sum difference wfm broadcast radio stereo lewy prawy"},
@@ -1600,6 +1617,9 @@ inline const char* blockTags(const std::string& t) {
         {"tcpsink", "tcp server network send socket gnu radio stream output siec serwer wysylanie"},
         {"zmqpub", "zeromq zmq pub publish gnu radio network send siec publikowanie"},
         {"kiss", "kiss tnc ax25 aprs direwolf aprsis32 xastir yaac packet tcp server"},
+        {"audioin", "audio in microphone mic sound card input wav mp3 flac file talk ptt voice mikrofon karta dzwiekowa plik glos wejscie"},
+        {"voicemod", "voice modulator nfm fm am ssb usb lsb wfm transmit audio speech ctcss pre-emphasis modulator glos mowa nadawanie"},
+        {"hackrftx", "hackrf transmitter transmit tx ptt radio output on air sink nadajnik nadawanie wysylanie"},
         {"comment", "comment note notes readme help how to use instructions description label sticky komentarz notatka opis instrukcja jak uzywac pomoc"},
         {"mqtt", "mqtt home assistant node red mosquitto iot broker publish sensor czujnik"},
         {"convenc2", "convolutional encoder fec k5 k7 k9 rate 1/2 1/3 punctured 2/3 3/4 koder splotowy"},
@@ -1741,6 +1761,7 @@ inline std::unique_ptr<Block> makeBlockRaw(const std::string& t) {
     if (t == "bytesink") return std::make_unique<ByteSink>();
     if (t == "lora") return std::make_unique<LoraRx>();
     if (t == "loramod") return std::make_unique<LoraMod>();
+    if (t == "pktbuild") return std::make_unique<PacketBuilder>();
     if (t == "lenpkt") return std::make_unique<LengthPackets>();
     if (t == "fields") return std::make_unique<FieldsBlock>();
     if (t == "filesrc") return std::make_unique<FileSourceBlock>();
@@ -1770,6 +1791,9 @@ inline std::unique_ptr<Block> makeBlockRaw(const std::string& t) {
     if (t == "fll") return std::make_unique<FllBandEdge>();
     if (t == "equalizer") return std::make_unique<EqualizerBlock>();
     if (t == "gfsk") return std::make_unique<GfskDemod>();
+    if (t == "audioin") return std::make_unique<AudioIn>();
+    if (t == "voicemod") return std::make_unique<VoiceMod>();
+    if (t == "hackrftx") return std::make_unique<HackRfSink>();
     if (t == "comment") return std::make_unique<CommentBlock>();
     if (auto late = makeLateBlock(t)) return late;
     return nullptr;
@@ -1838,6 +1862,7 @@ public:
     std::vector<std::unique_ptr<Block>> nodes;
     std::vector<Link> links;
     AudioRing audio;
+    TxKey txKey;
     int nextId = 1;
     long long processed = 0;
 
@@ -1846,6 +1871,7 @@ public:
     // mtx held by the caller for all of these
     void clear() {
         nodes.clear(); links.clear(); nextId = 1; orderDirty = true;
+        txKey = TxKey();
         fifo.clear(); lined.clear();
         auto in = makeBlock("input");
         in->id = nextId++; in->x = 40; in->y = 60;
@@ -1857,7 +1883,7 @@ public:
     Block* add(const std::string& type, float x, float y) {
         auto b = makeBlock(type);
         if (!b || type == "input") return nullptr;
-        b->id = nextId++; b->x = x; b->y = y; b->audio = &audio;
+        b->id = nextId++; b->x = x; b->y = y; b->audio = &audio; b->key = &txKey;
         nodes.push_back(std::move(b));
         orderDirty = true;
         return nodes.back().get();
@@ -1957,6 +1983,9 @@ public:
     void run(double tick) {
         if (orderDirty) computeOrder();
         runningChain() = &name;
+        txKey.transmitters = 0;
+        for (auto& n : nodes) if (n->isTransmitter) txKey.transmitters++;
+        if (!txKey.on) txKey.onAir = false;
         std::vector<const Stream*> ins;
         for (Unit& u : units) {
             if (u.loop) { runLoop(u, tick); continue; }
@@ -2252,7 +2281,7 @@ public:
             b->id = (int)jn.getNumber("id", 0);
             b->x = (float)jn.getNumber("x", 40); b->y = (float)jn.getNumber("y", 60);
             b->viewW = (float)jn.getNumber("vw", 0); b->viewH = (float)jn.getNumber("vh", 0);
-            b->audio = &audio;
+            b->audio = &audio; b->key = &txKey;
             if (const orbit::JsonValue* ps = jn.get("params")) {
                 for (auto& p : b->params) {
                     const orbit::JsonValue* pv = ps->get(p.key);
@@ -2284,6 +2313,7 @@ public:
             nn.insert(nn.begin(), std::move(in));
         }
         nodes = std::move(nn);
+        txKey = TxKey();   // never transmits by itself after opening
         links.clear();
         fifo.clear(); lined.clear();
         nextId = maxId + 1;

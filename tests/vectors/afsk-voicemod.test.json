@@ -1,0 +1,12 @@
+{
+  "name": "AFSK 1200 through the voice modulator (NFM)",
+  "chain": "../../assets/pipelines/35-lab-afsk-over-nfm-voice-modulator-no-radio.json",
+  "seconds": 8,
+  "expect": [
+    {
+      "block": 21,
+      "contains": "Hello from OrbitSDR",
+      "min_matches": 5
+    }
+  ]
+}

@@ -7,6 +7,7 @@
 //    orbitsdr --run CHAIN [--source SPEC] [--freq HZ] [--rate S/s] [--gain DB]
 //             [--chan-offset HZ] [--chan-width HZ] [--seconds N] [--fast]
 //             [--set ID.KEY=VALUE ...] [--no-print] [--quiet]
+//             [--press ID.BUTTON[@SECONDS] ...]
 //    orbitsdr --test FILE.test.json | FOLDER
 //    orbitsdr --list-blocks
 //
@@ -38,6 +39,7 @@ struct Options {
     double freq = 0, rate = 0, gain = -1, chanOffset = 0, chanWidth = 0, seconds = 0;
     bool fast = false, quiet = false, print = true;
     std::vector<std::string> sets;   // "ID.KEY=VALUE"
+    std::vector<std::string> presses;   // "ID.BUTTON[@SECONDS]": a block's button (0 = the first) pressed at that time
     std::vector<std::string> hw;     // "NAME=VALUE": radio options (antenna, bias_t, ppm ...)
     std::string baseDir;             // relative paths in a test are relative to its file
 };
@@ -193,6 +195,14 @@ inline int run(const Options& o, Capture* cap, std::string& err) {
     std::vector<pl::CF> iqf;
     std::vector<float> ref;
     std::vector<pl::CF> chan;
+    struct Press { int id, button; double at; };
+    std::vector<Press> presses;
+    for (const auto& s : o.presses) {
+        const size_t dot = s.find('.'), at = s.find('@');
+        Press p {std::atoi(s.c_str()), dot == std::string::npos ? 0 : std::atoi(s.c_str() + dot + 1), at == std::string::npos ? 0.0 : std::atof(s.c_str() + at + 1)};
+        if (!pipe.find(p.id) || p.button < 0 || p.button >= (int)pipe.find(p.id)->buttons().size()) { err = "--press " + s + ": no such block or button"; return 2; }
+        presses.push_back(p);
+    }
     while (!stopFlag()) {
         double tick = 0.02;
         chan.clear();
@@ -222,6 +232,12 @@ inline int run(const Options& o, Capture* cap, std::string& err) {
                 s.clear(); s.type = pl::PT::IQ; s.rate = 0; s.freqHz = 0;
                 if (b->type == "input" && kind != None) { s.iq.swap(chan); s.rate = cut ? chRate : rate; s.freqHz = tagFreq; }
             }
+            for (auto it = presses.begin(); it != presses.end();) {
+                if (signal < it->at) { ++it; continue; }
+                if (!o.quiet) std::fprintf(stderr, "[headless] %.1f s: \"%s\" on %s #%d\n", signal, pipe.find(it->id)->buttons()[(size_t)it->button].c_str(), pipe.find(it->id)->title.c_str(), it->id);
+                pipe.find(it->id)->onButton(it->button);
+                it = presses.erase(it);
+            }
             pipe.run(tick);
             collect(pipe, cap, print);
         }
@@ -243,7 +259,7 @@ inline int run(const Options& o, Capture* cap, std::string& err) {
             lastNote = clk::now();
             std::fprintf(stderr, "[headless] %.0f s of signal\n", signal);
             std::lock_guard<std::mutex> l(pipe.mtx);
-            for (auto& b : pipe.nodes) if (b->category == "Network" || b->category == "Sinks") std::fprintf(stderr, "    %s #%d: %s\n", b->title.c_str(), b->id, b->status().c_str());
+            for (auto& b : pipe.nodes) if (b->category == "Network" || b->category == "Sinks" || b->type == "audioin") std::fprintf(stderr, "    %s #%d: %s\n", b->title.c_str(), b->id, b->status().c_str());
         }
     }
     const long long lost = dev ? dev->droppedSamples() : 0;
@@ -287,6 +303,7 @@ inline Options optionsFrom(const orbit::JsonValue& t, const std::string& dir, co
     o.fast = !f || f->type != orbit::JsonValue::Bool || f->b;
     o.print = false; o.quiet = true;
     if (const orbit::JsonValue* s = t.get("set")) for (const auto& x : s->arr) o.sets.push_back(subst(x.str, tmp));
+    if (const orbit::JsonValue* s = t.get("press")) for (const auto& x : s->arr) o.presses.push_back(x.str);
     return o;
 }
 inline int runTestFile(const std::string& path) {
@@ -370,6 +387,8 @@ inline void usage() {
         "      --seconds N           stop after N seconds of signal\n"
         "      --fast                not real time: recordings as fast as the chain can take them\n"
         "      --set ID.KEY=VALUE    change a block's parameter (repeatable)\n"
+        "      --press ID.N[@SEC]    press a block's button N (0 = the first) after SEC seconds (repeatable), e.g. the\n"
+        "                            TRANSMIT button of a HackRF transmitter; nothing transmits without it\n"
         "      --no-print            do not print the frames reaching displays / sinks (JSON lines)\n"
         "      --quiet               no progress on stderr\n"
         "  orbitsdr --test PATH          run test vectors (*.test.json, a file or a folder)\n"
@@ -451,6 +470,7 @@ inline int main(int argc, char** argv) {
         else if (a == "--chan-width") o.chanWidth = std::atof(next().c_str());
         else if (a == "--seconds") o.seconds = std::atof(next().c_str());
         else if (a == "--set") o.sets.push_back(next());
+        else if (a == "--press") o.presses.push_back(next());
         else if (a == "--hw") o.hw.push_back(next());
         else if (a == "--fast") o.fast = true;
         else if (a == "--quiet") o.quiet = true;

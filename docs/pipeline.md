@@ -765,6 +765,21 @@ parameters (key, default, range).
 | `speed` | Speed | 0 | 0 = real time, 1 = 2 x, 2 = 5 x, 3 = 10 x, 4 = as fast as possible |
 | `loop` | At the end | 0 | 0 = start again, 1 = stop |
 
+#### Audio in (microphone / file)  (`audioin`)
+
+- in: none
+- out: audio (real)
+- keywords: audio in microphone mic sound card input wav mp3 flac file talk ptt voice mikrofon karta dzwiekowa plik glos wejscie
+
+| key | parameter | default | range / choices |
+|---|---|---|---|
+| `src` | Sound from | 0 | 0 = microphone / sound card, 1 = file (WAV, MP3, FLAC) |
+| `dev` | Input | 0 | list from the system (saved by name too, as `dev__name`) |
+| `path` | File | "" | text |
+| `link` | Play button | 0 | 0 = plays and transmits, 1 = only plays |
+| `loop` | At the end | 0 | 0 = stop, 1 = start again |
+| `db` | Gain | 0 dB | -40 .. 40 dB |
+
 #### UDP receive  (`udpsrc`)
 
 - in: none
@@ -1481,6 +1496,24 @@ parameters (key, default, range).
 | `m` | Depth | 0.80 | 0 .. 10  |
 | `c` | Carrier | 0 | 0 = with carrier (1 + m x), 1 = suppressed (DSB: m x) |
 
+#### Voice modulator (FM, AM, SSB)  (`voicemod`)
+
+- in: audio (real)
+- out: I/Q (I/Q)
+- keywords: voice modulator nfm fm am ssb usb lsb wfm transmit audio speech ctcss pre-emphasis modulator glos mowa nadawanie
+
+| key | parameter | default | range / choices |
+|---|---|---|---|
+| `m` | Mode | 0 | 0 = NFM, 1 = AM, 2 = USB, 3 = LSB, 4 = WFM (mono) |
+| `dev` | Deviation | 2500 Hz | 500 .. 10000 Hz |
+| `wdev` | Deviation (WFM) | 75000 Hz | 10000 .. 75000 Hz |
+| `depth` | Depth | 85 % | 5 .. 100 % |
+| `lo` | Audio from | 300 Hz | 20 .. 1000 Hz |
+| `hi` | Audio to | 3000 Hz | 1000 .. 15000 Hz |
+| `lvl` | Level | 0 | 0 = automatic, 1 = fixed |
+| `emph` | Pre-emphasis | 0 | 0 = on (voice radios), 1 = off |
+| `ctcss` | CTCSS tone (0: none) | 0.0 Hz | 0 .. 254.1 Hz |
+
 #### Convolutional encoder (K=7, 1/2)  (`convenc`)
 
 - in: bits (symbols)
@@ -1854,6 +1887,21 @@ parameters (key, default, range).
 | `add` | Bytes after the field = length + | 0 | -1024 .. 1024  |
 | `inc` | Frame from | 0 | 0 = the first byte (with the length), 1 = after the length field |
 | `max` | Longest packet | 255 bytes | 1 .. 65535 bytes |
+
+#### Packet builder (preamble, sync, length)  (`pktbuild`)
+
+- in: frames (frames)
+- out: frames (frames)
+- keywords: packet builder frame preamble sync word length header own protocol transmitter framer wlasny protokol ramka preambula nadajnik
+
+| key | parameter | default | range / choices |
+|---|---|---|---|
+| `pre` | Preamble | 8 bytes | 0 .. 1024 bytes |
+| `preb` | Preamble byte (hex) | "0xAA" | text |
+| `sync` | Sync word (0x.. or bits) | "0x930B51DE" | text |
+| `lsz` | Length field | 0 | 0 = 1 byte, 1 = 2 bytes, big-endian, 2 = 2 bytes, little-endian, 3 = none |
+| `add` | Length = bytes of the frame + | 0 | -1024 .. 1024 |
+| `tail` | Bytes after the end | 1 bytes | 0 .. 1024 bytes |
 
 #### Telemetry fields (decode a frame)  (`fields`)
 
@@ -2332,6 +2380,28 @@ Works on the ciphertext frames in the same pipeline, as a lesson in why short ke
 | `start` | Start | 0 | 0 = with the Record button, 1 = at once (headless runs, test vectors) |
 | `path` | File (empty: recordings folder) | "" | text |
 
+#### HackRF transmitter  (`hackrftx`)
+
+- in: I/Q (I/Q)
+- out: none
+- keywords: hackrf transmitter transmit tx ptt radio output on air sink nadajnik nadawanie wysylanie
+
+| key | parameter | default | range / choices |
+|---|---|---|---|
+| `f` | Frequency | 434.5000 MHz | 0.1 .. 6000 MHz |
+| `vga` | TX gain | 0 dB | 0 .. 47 dB |
+| `amp` | Amplifier | 0 | 0 = off, 1 = on (about +11 dB) |
+| `level` | Digital level | -12 dB | -40 .. 0 dB |
+| `max` | Stop after | 120 s | 1 .. 3600 s |
+| `lo` | Carrier leak moved by | 0 kHz | -500 .. 500 kHz |
+| `ppm` | Frequency correction | 0.0 ppm | -100 .. 100 ppm |
+| `id` | Station ID (Morse) | 0 | 0 = off, 1 = before every transmission, 2 = before and after |
+| `call` | Callsign | "" | text |
+| `idm` | ID sent as | 0 | 0 = CW (carrier on / off), 1 = tone, FM, 2 = tone, AM |
+| `tone` | ID tone | 700 Hz | -3000 .. 3000 Hz |
+| `wpm` | ID speed | 20 wpm | 5 .. 50 wpm |
+| `serial` | Serial number (empty: any) | "" | text |
+
 ### Code
 
 #### Script (Lua)  (`script`)
@@ -2457,12 +2527,77 @@ A JSON line looks like this:
 
 `text` appears instead of `ax25` for a frame that reads as text.
 
+### Transmitting with a HackRF
+
+Preset *Transmit: voice or a sound file with a HackRF*: **Audio in → Voice modulator → HackRF
+transmitter**. Any other I/Q (the modulators, LoRa, a File source) can go to the transmitter too,
+up to about 1.7 MHz wide.
+
+- **One key per chain.** TRANSMIT on the transmitter, and Talk / Play on Audio in, press the same
+  key: the sound and the radio start together, and the end of a file stops both. *Play button:
+  only plays* separates them: Play plays the file into the chain, TRANSMIT sends whatever the
+  chain makes. With the microphone there is only the one key.
+- Choosing *Sound from: file* opens the system's file window; a click on *File* (or *Open file...*)
+  opens it again. Right-click *File* to type a path. The File source block works the same way.
+- The key is never saved. Opening a chain never transmits.
+- **Power:** starts at the lowest: TX gain 0 dB, amplifier off, digital level -12 dB. Raise
+  the TX gain first and the amplifier last. The digital level is for going lower still, together
+  with an attenuator; far down the HackRF's own carrier leak is as strong as the signal.
+  *Carrier leak moved by* tunes the radio beside the signal, so the leak is not in the
+  middle of it (useful for SSB), but it is then sent on another frequency.
+- Before every transmission the HackRF receives for 0.1 s: a HackRF Pro that was idle otherwise
+  often sent nothing at all, without reporting an error.
+- **It stops by itself** after *Stop after* (120 s), when the pipeline doesn't run for a second,
+  when the USB fails, and in the HackRF itself when the program is gone.
+- **Station ID:** the callsign in Morse code before every transmission (or before and after it),
+  with any chain in front, so also with a protocol of your own. Audio in waits for the end of the
+  ID; what other sources make meanwhile is not sent. *ID sent as*: *CW* is heard in USB
+  (*ID tone* is how far it is beside the frequency, negative for LSB), *tone, FM* and *tone, AM* on
+  radios for those. No identification goes out in the middle of a long transmission, and none at
+  the end when the time limit stops it.
+- **No frequency is refused.** The block only names aviation, satellite navigation and distress channels.
+- A HackRF either receives or transmits: a receiver tab using it has to be closed first.
+- Transmitting needs a licence or a band and power free to use, a cable with an attenuator, or a
+  shielded room. That is the operator's responsibility.
+- Voice modulator: the audio is filtered, levelled and limited before modulating, so loud
+  sound doesn't get wider than the channel. Pre-emphasis is what voice radios expect;
+  switch it off for data (AFSK).
+
+**A packet protocol of your own.** Preset *Transmit: your own packet protocol with a HackRF*
+sends numbered texts, and its lower half receives them with a second receiver; *Lab: your own
+packet protocol* is the same without a radio. On the air:
+
+| Preamble | Sync word | Length | Data | CRC | Tail |
+|---|---|---|---|---|---|
+| `AA` x 8 | `93 0B 51 DE` | 1 byte: data + CRC | the text | CRC-16/CCITT-FALSE, 2 bytes | `AA` |
+
+2-FSK, 4800 Bd, ±2400 Hz, most significant bit first, 1 = the higher frequency.
+
+- Sending: **Message source → CRC (append) → Packet builder → Bytes to bits → Bits to levels →
+  Upsample (repeat) → FM modulator → HackRF transmitter**. Receiving: **Resample → GFSK
+  demodulator → Frame sync → Packets by a length field → CRC (check) → Text display**. What is
+  changed in one half (sync word, CRC, symbol rate) has to be changed in the other.
+- Frames can come from anything: a Script (Lua) with your own header and addresses, AES, Reed-Solomon.
+- The symbol rate is *Bit rate* in Bytes to bits and *Symbol rate* in the demodulator. Upsample
+  times the symbol rate is the sample rate; keep it several times wider than the signal.
+- Between packets there is no carrier. Packets made during the Morse ID are not sent.
+- After a sync word, Frame sync takes *Frame length after it* (2048 bits, 0.43 s here) and sees no
+  other packet in that time. For packets closer together set it to your longest one.
+- Many equal bits in a row lose the receiver's clock. Text is fine; for data with long runs of
+  zeros put XOR bytes with a key into both halves.
+
+Headless, `--press` presses a block's button (here TRANSMIT at 1 s; without it nothing is sent):
+
+```
+orbitsdr --run "Transmit: voice" --set 2.src=1 --set 2.path=hello.mp3 --set 4.f=434.5 --press 4.0@1 --seconds 10
+```
+
 ### Headless: a chain without the window (Raspberry Pi)
 
 ```
 orbitsdr --run CHAIN [--source SPEC] [--freq HZ] [--rate S/s] [--gain DB]
                      [--chan-offset HZ] [--chan-width HZ] [--seconds N] [--fast]
-                     [--set ID.KEY=VALUE ...] [--no-print] [--quiet]
+                     [--set ID.KEY=VALUE ...] [--press ID.BUTTON[@SECONDS] ...] [--no-print] [--quiet]
 ```
 
 - `CHAIN`: a chain file, or the name of a saved chain or a preset.
@@ -2533,7 +2668,7 @@ returns non-zero when anything failed, so it fits a CI job or a script you run b
 The repository's vectors cover the lab presets (AFSK, LoRa, XOR, AES), AX.25 from a recording
 (both by `--source file:` and a File source block), every FEC block (Viterbi K=5 / 7, rate 1/2,
 1/3, punctured 3/4; RS (32,24) and (255,223) against the old CCSDS decoder; BCH (31,21) and
-shortened (63,45); Golay; the interleaver), the GFSK demodulator, the Channel + Resample blocks,
+shortened (63,45); Golay; the interleaver), the GFSK demodulator, packets of one's own, the Channel + Resample blocks,
 the FLL, the equalizer and a subchain. To guard a decoder of your own, record a pass once (WAV
 file block, or SigMF from any program), write a test that expects what it decodes today, and run
 the tests after every change.

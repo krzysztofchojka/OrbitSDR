@@ -53,7 +53,7 @@ xattr -dr com.apple.quarantine /Applications/OrbitSDR.app
 |---|---|
 | **SDRPlay (API)** (RSP1A, RSP2, RSPdx, RSPduo...) | Antenna port selection, notch filters, Bias-T. Requires the [SDRplay API service](https://www.sdrplay.com/downloads/). |
 | **LibMiriSDR (SDRPlay)** | The same receivers and their clones (RSP1, RSP1A, RSP1B, RSP2, RSPdx, RSPdx-R2, RSPduo, nRSP-ST over USB) with an open source driver, nothing to install. [Details](#libmirisdr-sdrplay-receivers-without-the-api). |
-| **HackRF One / Pro** | Receiving, up to 20 MS/s, nothing to install. New, not tried with a real HackRF yet. [Details](#hackrf-one-and-pro). |
+| **HackRF One / Pro** | Receiving, up to 20 MS/s, nothing to install; transmitting in the pipelines. New. [Details](#hackrf-one-and-pro). |
 | **RTL-SDR** | Standard and Direct Sampling (HF) modes, Bias-T, frequency correction (ppm). |
 | **rtl_tcp** | Network RTL-SDR, e.g. a Raspberry Pi next to the antenna. |
 | **Sound card** | Line-in / microphone as a baseband (I/Q) or audio source, e.g. the audio output of a scanner or transceiver. |
@@ -74,9 +74,11 @@ Tested so far on macOS with an RSP1A clone that the official API refuses: every 
 
 ### HackRF One and Pro
 
-**Source Type → HackRF One / Pro** receives with a HackRF One or HackRF Pro (also Jawbreaker and rad1o), with libhackrf built into OrbitSDR. There is no transmitting yet.
+**Source Type → HackRF One / Pro** receives with a HackRF One or HackRF Pro (also Jawbreaker and rad1o), with libhackrf built into OrbitSDR.
 
-**It has only been tested with a simulated HackRF so far:** [reports](https://github.com/krzysztofchojka/OrbitSDR/issues) from real ones are welcome.
+**It is new:** receiving has been run on one HackRF Pro (2 and 20 MS/s, macOS), transmitting NFM, AM, USB and LSB with the same one on 434.5 MHz, checked with a second receiver. A HackRF One, Windows and Linux have not been tried. [Reports](https://github.com/krzysztofchojka/OrbitSDR/issues) are welcome.
+
+**Transmitting** is in the pipelines: the microphone or a WAV / MP3 / FLAC file as NFM, AM, SSB or WFM, or any I/Q a chain makes. Open the preset *Transmit: voice or a sound file with a HackRF*; it starts at the lowest power and sends nothing until you press the button. It can send your callsign in Morse code before (and after) every transmission. *Transmit: your own packet protocol with a HackRF* is a start for protocols of your own: text packets with a sync word, length and CRC, and their receiver. [How it works](docs/pipeline.md#transmitting-with-a-hackrf). Transmit only where you are allowed to.
 
 - Sample rates from 125 kS/s to 20 MS/s. The HackRF itself always runs at 8 MS/s or more, where its filters work best; lower rates are decimated in software. Up to 2 MS/s the radio is also tuned beside the band you see, so its DC spike in the middle isn't there.
 - Radio Control has the LNA gain (0 to 40 dB), the VGA gain (0 to 62 dB), the RF amplifier (+11 dB), the frequency correction and the Bias-T. The AGC is OrbitSDR's own and sets the LNA and VGA gains; it never touches the RF amplifier. Leave the amplifier off near strong transmitters: its input is easily damaged.
@@ -152,7 +154,7 @@ OrbitSDR is under active development. macOS on Apple Silicon and Windows with SD
 - **VDL2, FT8 / FT4 / WSPR, CW, NAVTEX and DSC are new and have been tested with generated signals only.** Reports with real signals (and recordings that don't decode) are very welcome.
 - **Digital voice has been tested with a DMR recording (discriminator audio) and generated signals.** dPMR, D-STAR, YSF and NXDN use the same proven library (DSDcc, as in SDRangel) but have not been tried with OrbitSDR yet: recordings are welcome.
 - **The LibMiriSDR source is new**, see [what has been tested](#libmirisdr-sdrplay-receivers-without-the-api).
-- **The HackRF source is new and has only been tested with a simulated HackRF**, see [HackRF One and Pro](#hackrf-one-and-pro).
+- **The HackRF support is new and has only been tested with one HackRF Pro on macOS**, see [HackRF One and Pro](#hackrf-one-and-pro).
 - More digital decoders are planned.
 
 Bug reports, recordings of signals that don't decode, and feature requests are very welcome in [Issues](https://github.com/krzysztofchojka/OrbitSDR/issues). If OrbitSDR is useful to you, a ⭐ helps other people find it.

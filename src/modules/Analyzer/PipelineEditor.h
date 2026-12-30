@@ -459,6 +459,31 @@ private:
         editNode = -1; editParam = -1;
     }
 
+    // The file dialog a block asked for (UI thread). Without mtx: the pipeline runs on meanwhile
+    bool browsing = false;
+    void browseFile() {
+        if (browsing) return;
+        int id = -1;
+        std::string key;
+        std::function<std::string()> dialog;
+        {
+            std::lock_guard<std::mutex> l(pipe.mtx);
+            for (auto& b : pipe.nodes) {
+                if (b->wantBrowse.empty()) continue;
+                if (const Param* p = b->param(b->wantBrowse)) { id = b->id; key = p->key; dialog = p->browse; }
+                b->wantBrowse.clear();
+            }
+        }
+        if (!dialog) return;
+        browsing = true;
+        const std::string path = dialog();
+        browsing = false;
+        if (path.empty()) return;
+        std::lock_guard<std::mutex> l(pipe.mtx);
+        Block* b = pipe.find(id);
+        if (!b) return;
+        for (Param& p : b->params) if (p.key == key && p.browse) { p.text = path; b->paramVersion++; markDirty(); }
+    }
     void stepParam(Block* b, int pi, double steps) {
         Param& p = b->params[pi];
         if (p.kind == Param::Choice) {
@@ -976,6 +1001,9 @@ public:
                         std::lock_guard<std::mutex> l(pipe.mtx);
                         if (Block* b = pipe.find(menuNode)) if (menuParam < (int)b->params.size()) {
                             b->params[menuParam].v = mh.second; b->paramVersion++; markDirty();
+                            // "file" chosen as the source and no file yet: ask for it right away
+                            for (const Param& q : b->params)
+                                if (q.browse && q.text.empty() && q.showKey == b->params[menuParam].key && b->shown(q)) b->wantBrowse = q.key;
                         }
                     }
                     menu = 0;
@@ -1048,7 +1076,8 @@ public:
                     return true;
                 }
                 if (p.kind == Param::Text) {
-                    if (left) { editNode = b->id; editParam = h.idx; te.start(p.text, false, p.multiline); caretClock.restart(); }
+                    if (left && p.browse) b->wantBrowse = p.key;   // a file: picked in a window (right-click: typed)
+                    else if (left || (right && p.browse)) { editNode = b->id; editParam = h.idx; te.start(p.text, false, p.multiline); caretClock.restart(); }
                     return true;
                 }
                 if (left) { drag = Drag::Value; dragNode = b->id; dragParam = h.idx; dragStart = m; dragValue = p.v; dragMoved = false; }
@@ -1086,6 +1115,7 @@ public:
     void draw(sf::RenderTarget& w, const sf::FloatRect& r, const std::string& rxInfo) {
         if (!font) return;
         ensureStore();
+        browseFile();
         lastDraw.restart();
         if (dirty && dirtyClock.getElapsedTime().asSeconds() > 0.8f) writeSandbox();
         if (choicesClock.getElapsedTime().asSeconds() > 0.5f) {

@@ -1,0 +1,12 @@
+{
+  "name": "Own packets: builder, CRC-16, 2-FSK 4800 Bd through noise",
+  "chain": "../../assets/pipelines/37-lab-own-packet-protocol-no-radio.json",
+  "seconds": 12,
+  "expect": [
+    {
+      "block": 25,
+      "contains": "Hello from OrbitSDR, packet",
+      "min_matches": 4
+    }
+  ]
+}

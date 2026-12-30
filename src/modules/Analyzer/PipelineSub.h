@@ -52,7 +52,7 @@ class SubchainBlock : public Block {
     std::vector<SubInput*> sin;
     std::vector<SubOutput*> sout;
     bool load() {
-        err.clear(); inner.reset(); sin.clear(); sout.clear();
+        err.clear(); inner.reset(); isTransmitter = false; sin.clear(); sout.clear();
         loadedName = param("chain") ? param("chain")->show() : std::string();
         if (loadedName.size() > std::strlen(GONE) && loadedName.find(GONE) != std::string::npos) loadedName.erase(loadedName.find(GONE));
         loadedFile = text("file");
@@ -90,6 +90,7 @@ class SubchainBlock : public Block {
         for (auto* x : sout) o.push_back({"out " + std::to_string((int)x->num("n")), subKind(x->choice("kind"))});
         setOuts(o);
         title = "Subchain: " + loadedName;
+        for (auto& b : inner->nodes) if (b->isTransmitter) isTransmitter = true;
         if (sin.empty() && sout.empty()) err = "the chain has no Subchain input / output blocks";
         return true;
     }
@@ -132,6 +133,7 @@ public:
             s.clear(); s.type = subKind(sin[k]->choice("kind")); s.rate = 0;
             if (k < in.size() && in[k]) { s = *in[k]; }
         }
+        for (auto& b : inner->nodes) b->key = key;   // one key for the whole chain (transmitting)
         subDepth()++;
         const std::string* outerChain = runningChain();
         inner->run(tick);

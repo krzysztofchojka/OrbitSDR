@@ -326,6 +326,7 @@ int main(int argc, char** argv) {
     pl::hooks().audioClose = [&](int stream) { audio.removeStream(stream); };
     // the receivers a Channel input can take ("RX2  RTL-SDR  101.700"; the first word is the key)
     pl::hooks().openFileDialog = []() { return openRecordingDialog(); };
+    pl::hooks().openAudioDialog = []() { return openAudioFileDialog(); };
     // a Tune block (any thread): the request waits for the UI thread (applied in the main loop)
     struct PipeTune { int rx; double freqHz, widthHz; bool doppler; };
     std::mutex pipeTuneMtx;
