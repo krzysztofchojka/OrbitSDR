@@ -122,7 +122,15 @@ class AudioIn : public Block {
     std::string openPath, msg;
     double length = 0.0, at = 0.0;
     float peak = 0.0f;
+    std::vector<float> both;
+    double nameIn = 0.0;
 
+    static std::string nameOf(const std::string& p) {
+        const size_t a = p.find_last_of("/\\");
+        std::string n = a == std::string::npos ? p : p.substr(a + 1);
+        const size_t d = n.find_last_of('.');
+        return d == std::string::npos || d == 0 ? n : n.substr(0, d);
+    }
     bool isFile() const { return choice("src") == 1; }
     bool linked() const { return choice("link") == 0; }
     bool openFile() {
@@ -131,7 +139,7 @@ class AudioIn : public Block {
         closeFile();
         openPath = p;
         if (p.empty()) { msg = "choose a file (Open file...)"; return false; }
-        ma_decoder_config c = ma_decoder_config_init(ma_format_f32, 1, 48000);
+        ma_decoder_config c = ma_decoder_config_init(ma_format_f32, 2, 48000);
         if (ma_decoder_init_file(p.c_str(), &c, &dec) != MA_SUCCESS) { msg = "cannot play this file (WAV, MP3, FLAC)"; return false; }
         open = true;
         ma_uint64 n = 0;
@@ -143,7 +151,7 @@ class AudioIn : public Block {
     void play() { if (openFile()) { playing = startOver = true; } }
 public:
     AudioIn() {
-        type = "audioin"; title = "Audio in (microphone / file)"; category = "Sources"; setOuts({{"audio", PT::Real}});
+        type = "audioin"; title = "Audio in (microphone / file)"; category = "Sources"; setOuts({{"audio (left)", PT::Real}, {"right", PT::Real}, {"file name", PT::Frames}});
         addChoice("src", "Sound from", {"microphone / sound card", "file (WAV, MP3, FLAC)"});
         Param& d = addChoice("dev", "Input", {"System default input"});
         d.dynamic = true;
@@ -153,6 +161,8 @@ public:
         addChoice("link", "Play button", {"plays and transmits", "only plays"});
         addChoice("loop", "At the end", {"stop", "start again"});
         addNum("db", "Gain", 0, -40, 40, 1, "dB");
+        addChoice("ch", "Channels", {"mono (both mixed)", "stereo"});
+        showOnly("ch", "src", {1});
         showOnly("dev", "src", {0});
         showOnly("path", "src", {1}); showOnly("link", "src", {1}); showOnly("loop", "src", {1});
     }
@@ -184,6 +194,9 @@ public:
     }
     void process(const std::vector<const Stream*>&) override {
         Stream& o = out[0]; o.clear(); o.type = PT::Real; o.rate = 48000;
+        Stream& right = out[1]; right.clear(); right.type = PT::Real; right.rate = 48000;
+        Stream& name = out[2]; name.clear(); name.type = PT::Frames;
+        bool stereo = false;
         const size_t n = clk.take(tick, 48000);
         const bool on = key && key->on;
         const float g = (float)std::pow(10.0, num("db") / 20.0);
@@ -201,6 +214,7 @@ public:
             micLive = false;
             // another file chosen: the old one stops; opened at once, so its length or what is wrong with it shows
             if (text("path") != openPath) {
+                nameIn = 0.0;
                 if (playing) { playing = false; if (linked() && key) key->on = false; }
                 openFile();
             }
@@ -212,11 +226,15 @@ public:
             // the start of the file waits until the radio is on the air
             const bool hold = linked() && key && key->on && key->transmitters > 0 && !key->onAir;
             o.re.assign(n, 0.0f);
+            // the name again every 2 s: also for what was connected later
+            if ((nameIn -= tick) <= 0.0 && open) { const std::string s = nameOf(openPath); name.frames.emplace_back(s.begin(), s.end()); nameIn = 2.0; }
+            stereo = choice("ch") == 1;
+            both.assign(2 * n, 0.0f);
             if (playing && !hold) {
                 if (startOver) { ma_decoder_seek_to_pcm_frame(&dec, 0); at = 0.0; startOver = false; o.newBurst = true; }
                 for (size_t k = 0; k < n;) {
                     ma_uint64 got = 0;
-                    ma_decoder_read_pcm_frames(&dec, o.re.data() + k, n - k, &got);
+                    ma_decoder_read_pcm_frames(&dec, both.data() + 2 * k, n - k, &got);
                     k += (size_t)got; at += got / 48000.0;
                     if (got) continue;
                     if (choice("loop") == 1 && at > 0.0) { ma_decoder_seek_to_pcm_frame(&dec, 0); at = 0.0; continue; }
@@ -225,10 +243,16 @@ public:
                     break;
                 }
             }
+            if (stereo) right.re.resize(n);
+            for (size_t k = 0; k < n; k++) {
+                const float a = both[2 * k], b = both[2 * k + 1];
+                if (stereo) { o.re[k] = a; right.re[k] = b; } else o.re[k] = (a + b) * 0.5f;
+            }
         }
+        if (!stereo) right.re = o.re;
         wasOn = key && key->on;
         float p = 0.0f;
-        for (float& v : o.re) { v *= g; p = std::max(p, std::fabs(v)); }
+        for (auto* v : {&o.re, &right.re}) for (float& x : *v) { x *= g; p = std::max(p, std::fabs(x)); }
         peak = std::max(p, peak * 0.9f);
     }
 };
@@ -246,8 +270,9 @@ class SmoothLimiter {
     long long t = 0;
 public:
     void set(size_t len) { L = std::max<size_t>(1, len); line.assign(L, CF(0, 0)); avg.assign(L, 1.0f); low.clear(); sum = (double)L; t = 0; }
-    CF step(CF x) {
-        const float a = std::abs(x), g = a > 1.0f ? 1.0f / a : 1.0f;
+    CF step(CF x) { return step(x, std::abs(x)); }
+    CF step(CF x, float a) {   // a: the level that has to stay below 1
+        const float g = a > 1.0f ? 1.0f / a : 1.0f;
         while (!low.empty() && low.back().second >= g) low.pop_back();
         low.push_back({t, g});
         while (low.front().first <= t - (long long)L) low.pop_front();
@@ -273,6 +298,7 @@ class VoiceMod : public Block {
     static constexpr double FS = 48000.0;
     int mode() const { return choice("m"); }   // 0 NFM, 1 AM, 2 USB, 3 LSB, 4 WFM
 
+public:
     // low-pass with a given transition width (Blackman), moved to `centre` (complex taps not
     // needed: the caller turns the signal instead)
     static std::vector<float> lowpass(double cut, double trans) {
@@ -288,6 +314,7 @@ class VoiceMod : public Block {
         for (float& v : h) v = (float)(v / s);
         return h;
     }
+private:
     double bandPh = 0.0, lo = 300, hi = 3000;
 public:
     VoiceMod() {
@@ -377,6 +404,247 @@ public:
                     o.iq.push_back(std::polar(1.0f, (float)(2.0 * PI_D * ph)));
                 }
             }
+        }
+    }
+};
+
+// ---------------------------------------------------------------------
+//  RDS (IEC 62106), the sender's side: programme name (PS) and RadioText as groups 0A and 2A,
+//  their bits, and the shaped biphase signal, clocked by the pilot (19 kHz / 16)
+// ---------------------------------------------------------------------
+class RdsEncoder {
+    static constexpr int RES = 128, SPAN = 4;   // table points per bit; bits to either side
+    std::vector<float> pulse;                   // one bit: a shaped impulse and its opposite half a bit later
+    std::deque<int> group;                      // bits of the group being sent
+    std::array<int, 2 * SPAN + 1> sym {};       // -1 / +1, the newest last
+    int prevBit = 0, turn = 0, psSeg = 0, rtSeg = 0;
+    bool ab = false;
+    std::string ps = std::string(8, ' '), nextPs = ps, rt;
+
+    static uint32_t block(uint16_t data, uint32_t offset) {
+        uint32_t r = (uint32_t)data << 10;
+        for (int i = 25; i >= 10; i--) if (r & (1u << i)) r ^= 0x5B9u << (i - 10);
+        return ((uint32_t)data << 10) | (r ^ offset);
+    }
+    void makeGroup() {
+        uint16_t b = (uint16_t)((pty & 31) << 5), c, d;
+        // two names for each part of the text
+        if (turn < 2 || rt.empty()) {
+            if (psSeg == 0) ps = nextPs;    // never half a name
+            // music; the last segment's flag says stereo; no other frequencies
+            b |= (uint16_t)(0x0008 | (psSeg == 3 && stereo ? 4 : 0) | psSeg);
+            c = 0xE0CD;
+            d = (uint16_t)((uint8_t)ps[(size_t)psSeg * 2] << 8 | (uint8_t)ps[(size_t)psSeg * 2 + 1]);
+            psSeg = (psSeg + 1) & 3;
+        } else {
+            const size_t i = (size_t)rtSeg * 4;
+            b |= (uint16_t)(0x2000 | (ab ? 16 : 0) | rtSeg);
+            c = (uint16_t)((uint8_t)rt[i] << 8 | (uint8_t)rt[i + 1]);
+            d = (uint16_t)((uint8_t)rt[i + 2] << 8 | (uint8_t)rt[i + 3]);
+            if ((size_t)(++rtSeg) * 4 >= rt.size()) rtSeg = 0;
+        }
+        turn = (turn + 1) % 3;
+        const uint32_t w[4] = {block(pi, 0x0FC), block(b, 0x198), block(c, 0x168), block(d, 0x1B4)};
+        for (uint32_t v : w) for (int k = 25; k >= 0; k--) group.push_back((v >> k) & 1);
+    }
+public:
+    uint16_t pi = 0x30F5;
+    int pty = 0;
+    bool stereo = true;
+    RdsEncoder() {
+        // the spectrum cos(pi f T / 4) up to 2 / T, as a pulse; u in bits
+        auto h = [](double u) {
+            const double a = PI_D / 4, b = 2.0 * PI_D * u;
+            auto si = [](double x) { return std::fabs(x) < 1e-9 ? 2.0 : std::sin(2.0 * x) / x; };
+            const double win = std::fabs(u) < SPAN - 0.5 ? 0.5 + 0.5 * std::cos(PI_D * u / (SPAN - 0.5)) : 0.0;
+            return (si(a - b) + si(a + b)) * win;
+        };
+        pulse.resize((size_t)(2 * SPAN * RES) + 2);
+        for (size_t i = 0; i < pulse.size(); i++) { const double u = (double)i / RES - SPAN; pulse[i] = (float)(h(u + 0.25) - h(u - 0.25)); }
+        // 1.0 = the peak any bits can make
+        float top = 0.0f;
+        for (int bits = 0; bits < 1 << (2 * SPAN); bits++)
+            for (int p = 0; p < RES; p += 4) {
+                float v = 0.0f;
+                for (int k = 0; k < 2 * SPAN; k++) v += (bits >> k & 1 ? 1.0f : -1.0f) * pulse[(size_t)(k * RES + p)];
+                top = std::max(top, std::fabs(v));
+            }
+        for (float& v : pulse) v /= top;
+        sym.fill(1);
+    }
+    // plain ASCII (what every radio shows): accents taken off
+    static std::string plain(const std::string& s) {
+        static const std::map<uint32_t, const char*> m = {
+            {0x104, "A"}, {0x105, "a"}, {0x106, "C"}, {0x107, "c"}, {0x118, "E"}, {0x119, "e"}, {0x141, "L"}, {0x142, "l"}, {0x143, "N"}, {0x144, "n"},
+            {0x15A, "S"}, {0x15B, "s"}, {0x179, "Z"}, {0x17A, "z"}, {0x17B, "Z"}, {0x17C, "z"}, {0x10C, "C"}, {0x10D, "c"}, {0x158, "R"}, {0x159, "r"},
+            {0x160, "S"}, {0x161, "s"}, {0x17D, "Z"}, {0x17E, "z"}, {0x11A, "E"}, {0x11B, "e"}, {0x16E, "U"}, {0x16F, "u"}, {0x150, "O"}, {0x151, "o"},
+            {0x170, "U"}, {0x171, "u"}, {0xDF, "ss"}, {0xC6, "AE"}, {0xE6, "ae"}, {0x152, "OE"}, {0x153, "oe"}, {0x2013, "-"}, {0x2014, "-"},
+            {0x2018, "'"}, {0x2019, "'"}, {0x201C, "\""}, {0x201D, "\""}, {0x201E, "\""}, {0x2026, "..."}};
+        static const char latin[] = "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYTsaaaaaaaceeeeiiiidnooooo/ouuuuyty";   // U+00C0 .. U+00FF
+        std::string o;
+        for (size_t i = 0; i < s.size();) {
+            const uint8_t c = (uint8_t)s[i];
+            const int len = c < 0x80 ? 1 : c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : 2;
+            uint32_t u = len == 1 ? c : c & (0x7F >> len);
+            for (int k = 1; k < len; k++) u = (u << 6) | (i + (size_t)k < s.size() ? (uint8_t)s[i + (size_t)k] & 0x3F : 0);
+            i += (size_t)len;
+            const auto it = m.find(u);
+            if (u >= 0x300 && u < 0x370) continue;   // an accent on its own (file names on macOS)
+            if (it != m.end()) o += it->second;
+            else if (u >= 0xC0 && u <= 0xFF) o += latin[u - 0xC0];
+            else o += u >= 0x20 && u < 0x7F ? (u == '_' ? ' ' : (char)u) : ' ';
+        }
+        return o;
+    }
+    void name(std::string s) { s.resize(8, ' '); nextPs = s; }
+    void text(std::string s) {
+        if (s.size() > 64) s.resize(64);
+        if (!s.empty() && s.size() < 64) s += '\r';
+        while (s.size() % 4) s += ' ';
+        if (s == rt) return;
+        rt = s; rtSeg = 0; ab = !ab;      // the flag flipped: radios clear the old text
+    }
+    // the next bit begins
+    void clock() {
+        if (group.empty()) makeGroup();
+        prevBit ^= group.front(); group.pop_front();
+        std::rotate(sym.begin(), sym.begin() + 1, sym.end());
+        sym.back() = prevBit ? 1 : -1;
+    }
+    // u: 0 .. 1 in the bit that clock() began
+    float at(double u) const {
+        const double x = u * RES;
+        const int i = std::min((int)x, RES - 1);
+        const float fr = (float)(x - i);
+        float s = 0.0f;
+        for (int k = 0; k < 2 * SPAN; k++) {   // sym[2 SPAN - k] began k bits ago
+            const size_t j = (size_t)(k * RES + i);
+            s += (float)sym[(size_t)(2 * SPAN - k)] * (pulse[j] + fr * (pulse[j + 1] - pulse[j]));
+        }
+        return s;
+    }
+};
+
+// FM broadcast's multiplex: L+R, the 19 kHz pilot, L-R on 38 kHz, RDS on 57 kHz.
+// 1.0 = the full deviation (75 kHz), so an FM modulator with 75 kHz per unit comes after it
+class StereoMpx : public Block {
+    static constexpr double FS = 48000.0, OUT = 480000.0;
+    PolyResampler inRs, outRs;
+    Fir<CF> low;
+    SmoothLimiter lim;
+    CF prev {0, 0}, dcIn {0, 0}, dcOut {0, 0};
+    double env = 0.0, gainNow = 1.0, p = 0.0, scroll = 0.0;
+    int bitCycles = 0;
+    size_t page = 0;
+    std::vector<CF> a, b;
+    RdsEncoder rds;
+    std::string wired, shown;
+    std::vector<std::string> pages;
+
+    // the text in pieces of 8 letters, broken between words where it can be
+    static std::vector<std::string> split(const std::string& s) {
+        std::vector<std::string> v;
+        std::string line, w;
+        std::stringstream ss(s);
+        while (ss >> w) {
+            if (!line.empty() && line.size() + 1 + w.size() <= 8) { line += " " + w; continue; }
+            if (!line.empty()) v.push_back(line);
+            while (w.size() > 8) { v.push_back(w.substr(0, 8)); w.erase(0, 8); }
+            line = w;
+        }
+        if (!line.empty()) v.push_back(line);
+        return v;
+    }
+    void rdsTexts(const Stream* in) {
+        if (in && in->type == PT::Frames && !in->frames.empty()) wired.assign(in->frames.back().begin(), in->frames.back().end());
+        if (!in) wired.clear();
+        const std::string t = RdsEncoder::plain(!wired.empty() ? wired : text("rt")), name = RdsEncoder::plain(text("ps"));
+        rds.pi = (uint16_t)std::strtoul(text("pi").c_str(), nullptr, 16);
+        rds.pty = (int)num("pty");
+        rds.stereo = choice("st") == 0;
+        rds.text(t);
+        const std::string now = (choice("psm") == 1 ? "1" : "0") + name + "\n" + t;
+        if (now != shown) {
+            shown = now; page = 0; scroll = 0.0;
+            pages = {name};
+            if (choice("psm") == 1) for (auto& s : split(t)) pages.push_back(s);
+        }
+        scroll += tick;
+        if (scroll >= 3.0) { scroll = 0.0; page++; }
+        rds.name(pages[page % pages.size()]);
+    }
+public:
+    StereoMpx() {
+        type = "mpx"; title = "FM stereo + RDS encoder (MPX)"; category = "Modulate";
+        ins = {{"left", PT::Real}, {"right", PT::Real}, {"RDS text", PT::Frames}}; setOuts({{"MPX", PT::Real}});
+        syncInputs = true;
+        addChoice("st", "Sound", {"stereo", "mono (no pilot)"});
+        addChoice("lvl", "Level", {"automatic", "fixed"});
+        addChoice("tau", "Pre-emphasis", {"50 us (Europe)", "75 us (Americas)", "off"});
+        addNum("pilot", "Pilot", 9, 8, 10, 0.5, "%", 1);
+        addChoice("rds", "RDS", {"on", "off"});
+        addText("ps", "Station name (8 letters)", "ORBITSDR");
+        addChoice("psm", "Name shows", {"the station name", "the name, then the text in pieces"});
+        addText("rt", "RadioText (if none is wired)", "");
+        addText("pi", "PI code (hex)", "30F5");
+        addNum("pty", "Programme type", 10, 0, 31, 1, "");
+        addNum("rdsl", "RDS level", 4, 1, 10, 0.5, "%", 1);
+        for (const char* k : {"ps", "psm", "rt", "pi", "pty", "rdsl"}) showOnly(k, "rds", {0});
+    }
+    std::string status() const override {
+        char t[160];
+        std::snprintf(t, sizeof(t), "gain %+.0f dB%s%s", 20.0 * std::log10(std::max(gainNow, 1e-4)), choice("rds") == 0 && !pages.empty() ? ", RDS: " : "",
+                      choice("rds") == 0 && !pages.empty() ? pages[page % pages.size()].c_str() : "");
+        return t;
+    }
+    void process(const std::vector<const Stream*>& in) override {
+        Stream& o = out[0];
+        passOn(in[0], o, PT::Real, OUT);
+        if (!in[0] || in[0]->rate <= 0) return;
+        if (changed(in[0]->rate)) {
+            inRs.design(in[0]->rate, FS); outRs.design(FS, OUT);
+            low.set(VoiceMod::lowpass(16000, 3000));   // nothing of the sound at the pilot
+            lim.set((size_t)(FS * 0.003));
+        }
+        const bool stereo = choice("st") == 0, data = choice("rds") == 0;
+        if (data) rdsTexts(in[2]);
+        // left and right as one complex signal: the same filter and gain for both
+        const auto& L = in[0]->re;
+        b.resize(L.size());
+        for (size_t i = 0; i < L.size(); i++) b[i] = CF(L[i], in[1] && i < in[1]->re.size() ? in[1]->re[i] : L[i]);
+        a.clear();
+        if (in[0]->rate == FS) a.swap(b); else inRs.process(b.data(), b.size(), a);
+        const float ea = choice("tau") == 2 ? 0.0f : (float)std::exp(-1.0 / (FS * (choice("tau") == 0 ? 50e-6 : 75e-6)));
+        const double rel = std::exp(-1.0 / (FS * 1.5));
+        const bool agc = choice("lvl") == 0;
+        for (CF& v : a) {
+            if (!std::isfinite(v.real()) || !std::isfinite(v.imag())) v = CF(0, 0);
+            dcOut = v - dcIn + 0.997f * dcOut; dcIn = v;      // below ~20 Hz
+            CF x = (dcOut - ea * prev) / (1.0f - ea); prev = dcOut;
+            x = low.step(x);
+            if (agc) {
+                // slow, and only up to +15 dB: music keeps its quiet parts; the limiter does the peaks
+                const double e = std::max(std::fabs(x.real()), std::fabs(x.imag()));
+                env = std::max(e, env * rel);
+                if (env > 0.00316) gainNow += (std::min(1.4 / env, 5.6) - gainNow) * (1.4 / env < gainNow ? 0.002 : 0.00003);
+                x *= (float)gainNow;
+            } else gainNow = 1.0;
+            // max(|L|, |R|) is the peak of what L+R and L-R make together
+            v = lim.step(x, std::max(std::fabs(x.real()), std::fabs(x.imag())));
+        }
+        b.clear();
+        outRs.process(a.data(), a.size(), b);
+        const float pl = stereo ? (float)(num("pilot") / 100.0) : 0.0f, rl = data ? (float)(num("rdsl") / 100.0) : 0.0f;
+        const float al = (1.0f - pl - rl) * 0.97f;            // (between the limiter's samples it may go a little higher)
+        o.re.reserve(b.size());
+        for (CF v : b) {
+            const float s = (float)std::sin(2.0 * PI_D * p), c = (float)std::cos(2.0 * PI_D * p);
+            const float m = (v.real() + v.imag()) * 0.5f, d = stereo ? (v.real() - v.imag()) * 0.5f : 0.0f;
+            float y = al * (m + d * 2.0f * s * c) + pl * s;
+            if (data) y += rl * rds.at((bitCycles + p) / 16.0) * (3.0f * s - 4.0f * s * s * s);   // 57 kHz = the pilot x 3
+            o.re.push_back(std::clamp(y, -1.0f, 1.0f));
+            p += 19000.0 / OUT;
+            if (p >= 1.0) { p -= 1.0; if (++bitCycles == 16) { bitCycles = 0; if (data) rds.clock(); } }
         }
     }
 };

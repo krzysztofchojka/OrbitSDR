@@ -191,6 +191,7 @@ private:
     static constexpr double HW_RATE = 8000000.0;
     static constexpr int UP = 4;             // HW_RATE / MID_RATE
     static constexpr long long WATCHDOG_MS = 1000;
+    static inline int warmRx = 100, warmTx = 0;
     static constexpr int TAIL_BUFFERS = 6;   // silent ones after the end: the signal has left the USB queue then
 
     std::mutex m;
@@ -336,9 +337,14 @@ private:
         // A HackRF Pro (firmware API 1.09) that was idle often sends nothing at all: it takes the
         // samples and reports no error, but no signal comes out. It did after receiving, so a
         // moment of that goes first (found with a second receiver, 2026-12-29).
-        if (hackrf_start_rx(dev, [](hackrf_transfer*) { return 0; }, nullptr) == HACKRF_SUCCESS)
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
-        hackrf_stop_rx(dev);
+        auto warm = [&](bool send, int ms) {
+            if (ms <= 0) return;
+            const int r = send ? hackrf_start_tx(dev, [](hackrf_transfer* t) { std::fill(t->buffer, t->buffer + t->buffer_length, (uint8_t)0); t->valid_length = t->buffer_length; return 0; }, nullptr)
+                               : hackrf_start_rx(dev, [](hackrf_transfer*) { return 0; }, nullptr);
+            if (r == HACKRF_SUCCESS) std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+            if (send) hackrf_stop_tx(dev); else hackrf_stop_rx(dev);
+        };
+        warm(false, warmRx); warm(true, warmTx);
 
         ring.clear();
         fillAvg = TARGET;

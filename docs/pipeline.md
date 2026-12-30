@@ -768,7 +768,7 @@ parameters (key, default, range).
 #### Audio in (microphone / file)  (`audioin`)
 
 - in: none
-- out: audio (real)
+- out: audio (left) (real), right (real), file name (frames)
 - keywords: audio in microphone mic sound card input wav mp3 flac file talk ptt voice mikrofon karta dzwiekowa plik glos wejscie
 
 | key | parameter | default | range / choices |
@@ -779,6 +779,39 @@ parameters (key, default, range).
 | `link` | Play button | 0 | 0 = plays and transmits, 1 = only plays |
 | `loop` | At the end | 0 | 0 = stop, 1 = start again |
 | `db` | Gain | 0 dB | -40 .. 40 dB |
+| `ch` | Channels | 0 | 0 = mono (both mixed), 1 = stereo |
+
+#### GNSS L1 C/A generator (I/Q)  (`gnsssim`)
+
+- in: none
+- out: I/Q (I/Q)
+- keywords: gnss gps l1 c/a ca code generator spoofing spoof simulator galileo satellite navigation 1575 ephemeris doppler constellation nawigacja satelitarna generator symulator spoofing
+
+| key | parameter | default | range / choices |
+|---|---|---|---|
+| `loc` | Location (lat lon alt) | "54.5189 18.5305 10" | text |
+| `rate` | Sample rate | 2600000 S/s | 500000 .. 1e+07 S/s |
+| `sats` | Satellites (strongest in view) | 8 | 1 .. 12 |
+| `mask` | Elevation mask | 5 deg | 0 .. 30 deg |
+| `tsec` | Start time | 0 s | 0 .. 604800 s |
+| `speed` | Time speed | 1 x | 0 .. 100 x |
+| `nav` | Navigation data | 0 | 0 = none (acquisition demo), 1 = 50 bps test pattern |
+| `level` | Output level | 0.50 | 0 .. 1 |
+
+#### Chirp / sweep jammer (I/Q)  (`chirpjam`)
+
+- in: none
+- out: out (I/Q)
+- keywords: chirp sweep jammer gnss gps l1 interference jamming swept carrier zaklocanie zaglusz zakloceniaarka pasma
+
+| key | parameter | default | range / choices |
+|---|---|---|---|
+| `rate` | Sample rate | 2600000 S/s | 100 .. 2e+07 S/s |
+| `span` | Sweep width | 2000000 Hz | 0 .. 2e+07 Hz |
+| `period` | Sweep time | 0.00100 s | 1e-05 .. 10 s |
+| `w` | Sweep | 0 | 0 = saw (one way), 1 = triangle (up and down) |
+| `off` | Centre offset | 0 Hz | -1e+07 .. 1e+07 Hz |
+| `a` | Amplitude | 1.00 | 0 .. 10 |
 
 #### UDP receive  (`udpsrc`)
 
@@ -1513,6 +1546,31 @@ parameters (key, default, range).
 | `lvl` | Level | 0 | 0 = automatic, 1 = fixed |
 | `emph` | Pre-emphasis | 0 | 0 = on (voice radios), 1 = off |
 | `ctcss` | CTCSS tone (0: none) | 0.0 Hz | 0 .. 254.1 Hz |
+
+#### FM stereo + RDS encoder (MPX)  (`mpx`)
+
+- in: left (real), right (real), RDS text (frames)
+- out: MPX (real)
+- keywords: fm stereo rds encoder mpx multiplex pilot radiotext broadcast transmitter ps koder nadajnik radio samochod
+
+| key | parameter | default | range / choices |
+|---|---|---|---|
+| `st` | Sound | 0 | 0 = stereo, 1 = mono (no pilot) |
+| `lvl` | Level | 0 | 0 = automatic, 1 = fixed |
+| `tau` | Pre-emphasis | 0 | 0 = 50 us (Europe), 1 = 75 us (Americas), 2 = off |
+| `pilot` | Pilot | 9.0 % | 8 .. 10 % |
+| `rds` | RDS | 0 | 0 = on, 1 = off |
+| `ps` | Station name (8 letters) | "ORBITSDR" | text |
+| `psm` | Name shows | 0 | 0 = the station name, 1 = the name, then the text in pieces |
+| `rt` | RadioText (if none is wired) | "" | text |
+| `pi` | PI code (hex) | "30F5" | text |
+| `pty` | Programme type | 10 | 0 .. 31 |
+| `rdsl` | RDS level | 4.0 % | 1 .. 10 % |
+
+Its output is the multiplex at 480 kS/s, 1.0 = the full deviation: an FM modulator with 75000 Hz
+per unit comes after it. The text (the *file name* output of Audio in, or `rt`) goes out as
+RadioText, up to 64 letters. Many radios show only the 8 letters of the station name: *the name, then the
+text in pieces* puts the text there too, a piece every 3 s. Accents are taken off (`ą` -> `a`).
 
 #### Convolutional encoder (K=7, 1/2)  (`convenc`)
 
@@ -2326,8 +2384,13 @@ triangle for its own size again. The size is saved in the chain (`"vw"`, `"vh"`)
 | `algo` | Algorithm | 0 | 0 = AES-128 CTR, 1 = AES-256 CTR, 2 = AES-128 ECB, 3 = AES-256 ECB |
 | `key` | Key (hex; 16 or 32 bytes) | 00..0F | text |
 | `nonce` | CTR nonce (hex, 16 bytes) | "0" | text (CTR modes) |
+| `nm` | Nonce (CTR modes) | 0 | 0 = fixed (as above), 1 = encrypt: new for every packet, sent in front, 2 = decrypt: from the packet's front |
 
-CTR en- and decrypts with the same settings; ECB only encrypts whole 16-byte blocks (short data is zero-padded).
+With the fixed nonce CTR en- and decrypts with the same settings, but every packet gets the same key
+stream: two of them XORed show what is in them without the key. For anything but the lab use
+*encrypt: new for every packet* on one side and *decrypt: from the packet's front* on the other
+(8 bytes more per packet). The cipher hides the data; it doesn't prove who sent it, and a
+recorded packet sent again is accepted. ECB only encrypts whole 16-byte blocks (short data is zero-padded).
 
 #### Brute force (XOR key)  (`xorbrute`)
 
@@ -2563,6 +2626,10 @@ up to about 1.7 MHz wide.
   sound doesn't get wider than the channel. Pre-emphasis is what voice radios expect;
   switch it off for data (AFSK).
 
+**FM stereo with RDS.** Preset *Transmit: music in FM stereo with RDS*: Audio in (*Channels: stereo*)
+→ FM stereo + RDS encoder → FM modulator → HackRF transmitter, for any FM radio. The file's name
+is in RDS. The signal is about 270 kHz wide.
+
 **A packet protocol of your own.** Preset *Transmit: your own packet protocol with a HackRF*
 sends numbered texts, and its lower half receives them with a second receiver; *Lab: your own
 packet protocol* is the same without a radio. On the air:
@@ -2580,6 +2647,9 @@ packet protocol* is the same without a radio. On the air:
 - Frames can come from anything: a Script (Lua) with your own header and addresses, AES, Reed-Solomon.
 - The symbol rate is *Bit rate* in Bytes to bits and *Symbol rate* in the demodulator. Upsample
   times the symbol rate is the sample rate; keep it several times wider than the signal.
+- **Encrypted:** preset *Transmit: your own packets with AES encryption*: a Cipher block before the
+  CRC, another one after it in the receiver. Put your own key into both. Amateur traffic must not be
+  encrypted; the licence-free 433.05 - 434.79 MHz band is another matter.
 - Between packets there is no carrier. Packets made during the Morse ID are not sent.
 - After a sync word, Frame sync takes *Frame length after it* (2048 bits, 0.43 s here) and sees no
   other packet in that time. For packets closer together set it to your longest one.
@@ -2591,6 +2661,48 @@ Headless, `--press` presses a block's button (here TRANSMIT at 1 s; without it n
 ```
 orbitsdr --run "Transmit: voice" --set 2.src=1 --set 2.path=hello.mp3 --set 4.f=434.5 --press 4.0@1 --seconds 10
 ```
+
+### GNSS resilience (jamming and spoofing) - shielded chamber only
+
+GNSS jamming and spoofing on the Baltic are a real, documented problem; OrbitSDR has the blocks to
+study them in a lab. **L1 (1575.42 MHz) is a protected band: transmit only inside an anechoic
+chamber / Faraday cage, at the lowest power, with the amplifier off. Never on an antenna in the
+open.** The presets ship with the HackRF transmitter's *Frequency* set to **434.5 MHz** so the
+chain can be bench-tested in a band you may use; set it to **1575.42** only inside the chamber. The
+frequency lives in the *HackRF transmitter* block (its *Frequency* field; in the preset file the
+`"f"` parameter of the `hackrftx` node).
+
+Three presets and the blocks behind them:
+
+- **GNSS geometry & timing from a location (Lua)** - type a location, a Script (Lua) block computes,
+  for a nominal 24-satellite constellation, what each satellite "sends": elevation, azimuth, range,
+  the signal travel time (67-84 ms), the Doppler on L1 (+-4 kHz) and the C/A code phase (0-1023
+  chips). No radio. The interactive version of the spoofing-geometry slide.
+- **GNSS L1 C/A live generator -> HackRF** - the **GNSS L1 C/A generator** block builds the wideband
+  L1 C/A signal for the location live (correct Gold codes, per-satellite code delay and Doppler,
+  summed), no external file. A receiver acquires the satellites from it straight away. A full
+  position *fix* needs valid navigation data (ephemeris): that is `gps-sdr-sim`'s job (next preset).
+- **GNSS spoofing / jamming: replay an I/Q file on L1** - plays a `gps-sdr-sim` file through a level
+  slider (show the moment a receiver drops its real fix and jumps to the fake position), and can mix
+  in a **noise** or **Chirp / sweep jammer** for the jamming-vs-spoofing comparison. Make the file
+  outside OrbitSDR:
+
+  ```
+  gps-sdr-sim -e brdc<DDD>0.<YY>n -l 54.5189,18.5305,10 -b 8 -s 2600000 -d 120 -o gdynia.cs8
+  ```
+
+  `-e` a broadcast ephemeris (BRDC, NASA CDDIS), `-l` lat,lon,alt (the target point), `-b 8 -s
+  2600000` = int8 I/Q at 2.6 MS/s for the HackRF. In the File source set *Format* to *I/Q int8 (cs8,
+  HackRF)* and *Sample rate* 2600000.
+
+- **GNSS monitor: watch the L1 band** - a second SDR tuned to L1, spectrum + waterfall + power, to
+  watch the floor rise under jamming and the GPS-like hump appear under spoofing. A real fix / C/N0
+  reading comes from a u-blox module or a phone, not from here.
+
+The **GNSS L1 C/A generator** is a nominal constellation (the geometry and the magnitudes are real,
+not the real sky at a real time) and has no ephemeris, so it is for acquisition, jamming and
+structure demonstrations; for a guaranteed receiver fix use `gps-sdr-sim`. **Gain (dB)** now works
+on I/Q as well as real (a clean attenuator / amplifier slider, down to -200 dB = off).
 
 ### Headless: a chain without the window (Raspberry Pi)
 
@@ -2668,7 +2780,7 @@ returns non-zero when anything failed, so it fits a CI job or a script you run b
 The repository's vectors cover the lab presets (AFSK, LoRa, XOR, AES), AX.25 from a recording
 (both by `--source file:` and a File source block), every FEC block (Viterbi K=5 / 7, rate 1/2,
 1/3, punctured 3/4; RS (32,24) and (255,223) against the old CCSDS decoder; BCH (31,21) and
-shortened (63,45); Golay; the interleaver), the GFSK demodulator, packets of one's own, the Channel + Resample blocks,
+shortened (63,45); Golay; the interleaver), the GFSK demodulator, packets of one's own (plain and with AES), the FM stereo + RDS encoder, the Channel + Resample blocks,
 the FLL, the equalizer and a subchain. To guard a decoder of your own, record a pass once (WAV
 file block, or SigMF from any program), write a test that expects what it decodes today, and run
 the tests after every change.

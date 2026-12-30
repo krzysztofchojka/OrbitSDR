@@ -1,0 +1,21 @@
+{
+  "preset": "GNSS L1 C/A live generator -> HackRF (shielded chamber)",
+  "description": "Generates the L1 C/A signal for a location live in OrbitSDR (no external file) and sends it with a HackRF. For GNSS-resilience lab work in an anechoic chamber / Faraday cage. Default frequency 434.5 MHz for bench tests; set 1575.42 MHz only inside the chamber. Nothing is sent until TRANSMIT.",
+  "name": "GNSS L1 generator (HackRF, chamber)",
+  "nodes": [
+    {"id": 1, "type": "input", "x": 20, "y": 560},
+    {"id": 2, "type": "gnsssim", "x": 20, "y": 40, "params": {"loc": "54.5189 18.5305 10", "rate": 2600000, "sats": 8, "mask": 5, "nav": 0, "level": 0.5}},
+    {"id": 3, "type": "gain", "x": 330, "y": 40, "params": {"db": -6}},
+    {"id": 4, "type": "hackrftx", "x": 600, "y": 40, "params": {"f": 434.5, "vga": 0, "amp": 0, "level": -12, "max": 300}},
+    {"id": 5, "type": "spectrum", "x": 330, "y": 250},
+    {"id": 6, "type": "waterfall", "x": 620, "y": 250},
+    {"id": 7, "type": "comment", "x": 20, "y": 280, "params": {"text": "GENERATOR of the L1 C/A signal, no external file. Type the location in the generator (lat lon alt). It builds the C/A codes of the satellites in view, with their code delay and Doppler. Frequency is in the HackRF transmitter block ('Frequency'): it is 434.5 MHz here so it can be bench-tested in a band you may use; for the real demo set it to 1575.42 (L1) INSIDE the shielded chamber only - L1 is protected.", "w": 300}},
+    {"id": 8, "type": "comment", "x": 330, "y": 470, "params": {"text": "Receivers acquire the satellites (C/N0, the PRNs, Doppler) from this straight away. A full position FIX needs valid navigation data (ephemeris); that is gps-sdr-sim's job - use preset 40 with its file for a guaranteed fix. 'Navigation data: none' is clean for an acquisition / jamming demo. Raise the HackRF TX gain slowly from 0; in a chamber very little is enough. Amplifier off.", "w": 560}}
+  ],
+  "links": [
+    {"from": 2, "out": 0, "to": 3, "in": 0},
+    {"from": 3, "out": 0, "to": 4, "in": 0},
+    {"from": 3, "out": 0, "to": 5, "in": 0},
+    {"from": 3, "out": 0, "to": 6, "in": 0}
+  ]
+}

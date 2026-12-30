@@ -1,0 +1,22 @@
+{
+  "preset": "Transmit: music in FM stereo with RDS (HackRF)",
+  "description": "A WAV / MP3 / FLAC file in FM stereo for an ordinary FM radio, the file's name in RDS (station name and RadioText). Nothing is sent until Play or TRANSMIT is pressed; starts at the lowest power",
+  "name": "Transmit WFM stereo + RDS",
+  "nodes": [
+    {"id": 1, "type": "input", "x": 20, "y": 500},
+    {"id": 2, "type": "audioin", "x": 20, "y": 20, "params": {"src": 1, "ch": 1}},
+    {"id": 3, "type": "mpx", "x": 320, "y": 20, "params": {"st": 0, "rds": 0, "ps": "ORBITSDR", "psm": 1}},
+    {"id": 4, "type": "fmmod", "x": 620, "y": 20, "params": {"dev": 75000}},
+    {"id": 5, "type": "hackrftx", "x": 880, "y": 20, "params": {"f": 87.6, "vga": 0, "amp": 0, "level": -12, "max": 3600}},
+    {"id": 6, "type": "spectrum", "x": 620, "y": 340},
+    {"id": 7, "type": "comment", "x": 20, "y": 275, "params": {"text": "Choose a file and a Frequency that is free where you are, then Play. The licence-free limit on the FM band is very low (in Europe generally 50 nW; check your country's rules): amplifier off, the lowest gain that works, the antenna next to the radio."}}
+  ],
+  "links": [
+    {"from": 2, "out": 0, "to": 3, "in": 0},
+    {"from": 2, "out": 1, "to": 3, "in": 1},
+    {"from": 2, "out": 2, "to": 3, "in": 2},
+    {"from": 3, "out": 0, "to": 4, "in": 0},
+    {"from": 4, "out": 0, "to": 5, "in": 0},
+    {"from": 3, "out": 0, "to": 6, "in": 0}
+  ]
+}

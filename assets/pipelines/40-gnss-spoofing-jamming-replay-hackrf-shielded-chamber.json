@@ -1,0 +1,35 @@
+{
+  "preset": "GNSS spoofing / jamming: replay an I/Q file on L1 (HackRF, shielded chamber)",
+  "description": "Lab tool for GNSS resilience (anechoic chamber / Faraday cage only). Plays a gps-sdr-sim I/Q file on 1575.42 MHz through a level slider, optionally mixes a noise or chirp jammer, and shows the band live. Nothing is sent until TRANSMIT is pressed; L1 is a protected band - closed chamber only.",
+  "name": "GNSS spoofing / jamming (HackRF, chamber)",
+  "nodes": [
+    {"id": 1, "type": "input", "x": 20, "y": 680},
+    {"id": 2, "type": "filesrc", "x": 20, "y": 40, "params": {"path": "", "fmt": 3, "rate": 2600000, "freq": 1575420000, "speed": 0, "loop": 0}},
+    {"id": 3, "type": "gain", "x": 330, "y": 40, "params": {"db": -20}},
+    {"id": 4, "type": "noiseiq", "x": 20, "y": 240, "params": {"rate": 2600000, "a": 0.3}},
+    {"id": 5, "type": "gain", "x": 330, "y": 240, "params": {"db": -200}},
+    {"id": 6, "type": "chirpjam", "x": 20, "y": 440, "params": {"rate": 2600000, "span": 2000000, "period": 0.001, "a": 1}},
+    {"id": 8, "type": "gain", "x": 330, "y": 440, "params": {"db": -200}},
+    {"id": 7, "type": "add", "x": 620, "y": 110, "params": {"k": 1}},
+    {"id": 10, "type": "add", "x": 840, "y": 110, "params": {"k": 1}},
+    {"id": 9, "type": "hackrftx", "x": 1080, "y": 40, "params": {"f": 434.5, "vga": 0, "amp": 0, "level": -12, "max": 300}},
+    {"id": 11, "type": "spectrum", "x": 620, "y": 320},
+    {"id": 12, "type": "waterfall", "x": 900, "y": 320},
+    {"id": 13, "type": "probe", "x": 1080, "y": 330, "params": {"m": 3, "avg": 0.3}},
+    {"id": 20, "type": "comment", "x": 20, "y": 560, "params": {"text": "SHIELDED CHAMBER / FARADAY CAGE ONLY. L1 (1575.42 MHz) is a protected band. Make the I/Q file outside OrbitSDR with gps-sdr-sim, then Open file... in the File source:\\n  gps-sdr-sim -e brdc<DDD>0.<YY>n -l 54.5189,18.5305,10 -b 8 -s 2600000 -d 120 -o gdynia.cs8\\n-e ephemeris (BRDC from NASA CDDIS), -l lat,lon,alt (the professor's point), -b 8 -s 2600000 = int8 I/Q 2.6 MS/s for the HackRF. Set the File source Format to 'I/Q int8 (cs8, HackRF)', Sample rate 2600000.", "w": 560}},
+    {"id": 21, "type": "comment", "x": 620, "y": 560, "params": {"text": "POWER: amplifier OFF, TX gain the lowest that a receiver still locks (in a chamber that is very little). 'Spoof level' raises the file; show the moment a u-blox / phone drops its real fix and jumps to the fake position. 'Jammer level' (broadband noise) and 'Chirp' are jamming for the jamming-vs-spoofing comparison; both start off (-200 dB). Never on an antenna in the open.", "w": 560}}
+  ],
+  "links": [
+    {"from": 2, "out": 0, "to": 3, "in": 0},
+    {"from": 3, "out": 0, "to": 7, "in": 0},
+    {"from": 4, "out": 0, "to": 5, "in": 0},
+    {"from": 5, "out": 0, "to": 7, "in": 1},
+    {"from": 7, "out": 0, "to": 10, "in": 0},
+    {"from": 6, "out": 0, "to": 8, "in": 0},
+    {"from": 8, "out": 0, "to": 10, "in": 1},
+    {"from": 10, "out": 0, "to": 9, "in": 0},
+    {"from": 10, "out": 0, "to": 11, "in": 0},
+    {"from": 10, "out": 0, "to": 12, "in": 0},
+    {"from": 10, "out": 0, "to": 13, "in": 0}
+  ]
+}

@@ -614,14 +614,15 @@ public:
 
 class GainBlock : public Block {
 public:
-    GainBlock() { type = "gain"; title = "Gain"; category = "Real"; ins = {{"in", PT::Real}}; setOuts({{"out", PT::Real}});
-                  addNum("db", "Gain", 0, -80, 80, 1, "dB"); }
+    GainBlock() { type = "gain"; title = "Gain (dB)"; category = "Math"; ins = {{"in", PT::Any}}; setOuts({{"out", PT::Any}});
+                  addNum("db", "Gain", 0, -200, 80, 1, "dB"); }
     void process(const std::vector<const Stream*>& in) override {
         Stream& o = out[0];
-        passOn(in[0], o, PT::Real, in[0] ? in[0]->rate : 0);
+        passOn(in[0], o, in[0] ? in[0]->type : PT::Real, in[0] ? in[0]->rate : 0);
         if (!in[0]) return;
-        const float g = (float)std::pow(10.0, num("db") / 20.0);
-        for (float v : in[0]->re) o.re.push_back(v * g);
+        const float g = num("db") <= -200.0 ? 0.0f : (float)std::pow(10.0, num("db") / 20.0);   // -200 dB = off
+        if (in[0]->type == PT::IQ) for (CF v : in[0]->iq) o.iq.push_back(v * g);
+        else for (float v : in[0]->re) o.re.push_back(v * g);
     }
 };
 
@@ -1397,6 +1398,7 @@ public:
 #include "PipelineFec.h"       // general FEC: Viterbi (any K / rate / puncturing), RS (any n, k), BCH, Golay, interleaver, BER
 #include "PipelineDsp2.h"      // Resample I/Q, Channel (xlating FIR), FLL band-edge, equalizer, GFSK demodulator
 #include "PipelineTx.h"        // transmitting: audio in, voice modulator, HackRF
+#include "PipelineGnss.h"      // GNSS L1 C/A signal generator (lab: GNSS resilience, shielded chamber)
 #include "PipelineNotes.h"     // Comment: a note on the canvas (how a chain is used)
 
 // ---------------------------------------------------------------------
@@ -1408,7 +1410,7 @@ inline const std::vector<BlockInfo>& blockList() {
         // signal sources
         {"rxin", "Channel input (another receiver)", "Sources"},
         {"srciq", "Signal source (I/Q)", "Sources"}, {"srcreal", "Signal source (real)", "Sources"},
-        {"noiseiq", "Noise source (I/Q)", "Sources"}, {"noisereal", "Noise source (real)", "Sources"},
+        {"noiseiq", "Noise source (I/Q)", "Sources"}, {"chirpjam", "Chirp / sweep jammer (I/Q)", "Sources"}, {"gnsssim", "GNSS L1 C/A generator (I/Q)", "Sources"}, {"noisereal", "Noise source (real)", "Sources"},
         {"bitsrc", "Bit source (random / PRBS)", "Sources"}, {"patsrc", "Pattern source", "Sources"}, {"msgsrc", "Message source", "Sources"},
         {"filesrc", "File source (I/Q / audio)", "Sources"}, {"audioin", "Audio in (microphone / file)", "Sources"}, {"udpsrc", "UDP receive", "Sources"}, {"tcpsrc", "TCP client (receive)", "Sources"},
         {"zmqsub", "ZeroMQ SUB (receive)", "Sources"}, {"tune", "Tune (the decoder's frequency, Doppler)", "Sources"},
@@ -1440,7 +1442,7 @@ inline const std::vector<BlockInfo>& blockList() {
         {"fll", "FLL band-edge (coarse carrier)", "Sync"}, {"equalizer", "Equalizer (CMA / LMS)", "Sync"},
         // the transmitter's side
         {"levels", "Bits to levels (NRZ, 4-level ...)", "Modulate"}, {"psk", "Bits to PSK / QAM symbols", "Modulate"},
-        {"fmmod", "FM modulator", "Modulate"}, {"ammod", "AM modulator", "Modulate"}, {"voicemod", "Voice modulator (FM, AM, SSB)", "Modulate"},
+        {"fmmod", "FM modulator", "Modulate"}, {"ammod", "AM modulator", "Modulate"}, {"mpx", "FM stereo + RDS encoder (MPX)", "Modulate"}, {"voicemod", "Voice modulator (FM, AM, SSB)", "Modulate"},
         {"convenc", "Convolutional encoder (K=7, 1/2)", "Modulate"}, {"hdlcframer", "HDLC framer", "Modulate"},
         {"loramod", "LoRa modulator", "Modulate"}, {"convenc2", "Convolutional encoder (any K, rate, puncturing)", "Modulate"},
         // bits
@@ -1493,6 +1495,8 @@ inline const char* blockTags(const std::string& t) {
         {"rxin", "receiver radio input channel baseband iq second another sdr rx odbiornik wejscie kanal drugi"},
         {"srciq", "generator oscillator nco tone carrier sine cosine complex exponential test signal generator sygnalu nosna ton sinus oscylator"},
         {"srcreal", "generator oscillator tone sine square triangle sawtooth ramp dc constant function generator sinus prostokat trojkat pila stala sygnal testowy"},
+        {"gnsssim", "gnss gps l1 c/a ca code generator spoofing spoof simulator galileo satellite navigation 1575 ephemeris doppler constellation nawigacja satelitarna generator symulator spoofing"},
+        {"chirpjam", "chirp sweep jammer gnss gps l1 interference jamming swept carrier zaklocanie zaglusz zakloceniaarka pasma"},
         {"noiseiq", "awgn gaussian white noise channel model snr test szum bialy gaussa kanal"},
         {"noisereal", "awgn gaussian uniform white noise dither test szum bialy gaussa rownomierny"},
         {"bitsrc", "prbs pn9 pn15 pn23 pseudo random sequence ber test data bity losowe generator danych"},
@@ -1617,6 +1621,7 @@ inline const char* blockTags(const std::string& t) {
         {"tcpsink", "tcp server network send socket gnu radio stream output siec serwer wysylanie"},
         {"zmqpub", "zeromq zmq pub publish gnu radio network send siec publikowanie"},
         {"kiss", "kiss tnc ax25 aprs direwolf aprsis32 xastir yaac packet tcp server"},
+        {"mpx", "fm stereo rds encoder mpx multiplex pilot radiotext broadcast transmitter ps koder nadajnik radio samochod"},
         {"audioin", "audio in microphone mic sound card input wav mp3 flac file talk ptt voice mikrofon karta dzwiekowa plik glos wejscie"},
         {"voicemod", "voice modulator nfm fm am ssb usb lsb wfm transmit audio speech ctcss pre-emphasis modulator glos mowa nadawanie"},
         {"hackrftx", "hackrf transmitter transmit tx ptt radio output on air sink nadajnik nadawanie wysylanie"},
@@ -1700,6 +1705,8 @@ inline std::unique_ptr<Block> makeBlockRaw(const std::string& t) {
     // the general library
     if (t == "srciq") return std::make_unique<SignalSourceIQ>();
     if (t == "srcreal") return std::make_unique<SignalSourceReal>();
+    if (t == "gnsssim") return std::make_unique<GnssGen>();
+    if (t == "chirpjam") return std::make_unique<ChirpJammer>();
     if (t == "noiseiq") return std::make_unique<NoiseSource>(true);
     if (t == "noisereal") return std::make_unique<NoiseSource>(false);
     if (t == "bitsrc") return std::make_unique<BitSource>();
@@ -1791,6 +1798,7 @@ inline std::unique_ptr<Block> makeBlockRaw(const std::string& t) {
     if (t == "fll") return std::make_unique<FllBandEdge>();
     if (t == "equalizer") return std::make_unique<EqualizerBlock>();
     if (t == "gfsk") return std::make_unique<GfskDemod>();
+    if (t == "mpx") return std::make_unique<StereoMpx>();
     if (t == "audioin") return std::make_unique<AudioIn>();
     if (t == "voicemod") return std::make_unique<VoiceMod>();
     if (t == "hackrftx") return std::make_unique<HackRfSink>();
