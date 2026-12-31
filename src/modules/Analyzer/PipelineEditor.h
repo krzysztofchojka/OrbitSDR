@@ -121,7 +121,9 @@ class PipelineEditor {
     Geom geom(const Block& b) const {
         Geom g;
         const sf::Vector2f vs = b.shownViewSize();
-        const float w = std::max(210.0f, vs.x + 16.0f);
+        float w = std::max(210.0f, vs.x + 16.0f), bs = 10.0f;
+        for (const auto& s : b.buttons()) bs += std::max(50.0f, measure(s, 11) + 16.0f) + 6.0f;
+        w = std::max(w, bs);   // the buttons are in one row
         const sf::Vector2f o = origin();
         const float x = o.x + b.x, y = o.y + b.y;
         float cy = y + HEAD;

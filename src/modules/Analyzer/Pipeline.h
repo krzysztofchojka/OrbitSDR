@@ -26,6 +26,8 @@
 #include "../../DSP.h"
 #include "../../miniaudio.h"          // Audio in: the microphone, WAV / MP3 / FLAC files (PipelineTx.h)
 #include "../../HackRfTx.h"           // HackRF transmitter
+#include "../CW/CwCore.h"             // Morse decoder
+#include "../Core/NarrowChannel.h"
 #include "../../PlatformUtils.h"     // getExecutableDir (where the preset files are)
 #include "../../NativeDialogs.h"      // openWithDefaultApp (the Script block's "Edit code")
 #include "../../../deps/lua/lua.h"    // the Script block (PipelineScript.h); Lua itself: LuaImpl.h
@@ -119,6 +121,7 @@ struct EditorHooks {
     std::function<std::vector<std::string>()> receivers;
     std::function<std::string()> openAudioDialog;                                     // Audio in: WAV / MP3 / FLAC
     std::function<std::string()> openFileDialog;                                      // File source: a recording ("" = cancelled)
+    std::function<std::string(const std::string& name)> saveCopyDialog;               // Signal bank "Save as": where a copy goes
     // Tune block: put receiver `rx`'s Analyzer channel on freqHz, widthHz wide (retuning the
     // radio when it is outside the band); doppler: the map's satellite tracking moves that
     // channel from now on. Any thread (main.cpp applies it on the UI thread); returns a status
@@ -285,6 +288,8 @@ public:
     virtual void paramsLoaded() {}
     virtual void process(const std::vector<const Stream*>& in) = 0;
     virtual std::string status() const { return ""; }
+    // the radio's AGC should keep its gain during a transmission (keying, bursts)
+    virtual bool wantsSteadyGain() const { return false; }
     virtual std::vector<std::string> buttons() const { return {}; }
     virtual void onButton(int /*i*/) {}
     virtual sf::Vector2f viewSize() const { return {0.0f, 0.0f}; }
@@ -1382,6 +1387,7 @@ public:
 // (inside namespace pl)
 #include "PipelineBlocks.h"   // the decoder building blocks (AGC, RRC, Costas, Viterbi, RS, ...)
 
+inline std::string bankDir();   // the signal-bank folder (defined in PipelineIO.h); the WAV sink can write captures there
 #include "PipelineLib.h"      // the general library (sources, math, filters, modulators, displays, sinks)
 
 #include "PipelineControl.h"  // convolution of two signals; control: G(s), PID, closed loop, step metrics
@@ -1410,9 +1416,9 @@ inline const std::vector<BlockInfo>& blockList() {
         // signal sources
         {"rxin", "Channel input (another receiver)", "Sources"},
         {"srciq", "Signal source (I/Q)", "Sources"}, {"srcreal", "Signal source (real)", "Sources"},
-        {"noiseiq", "Noise source (I/Q)", "Sources"}, {"chirpjam", "Chirp / sweep jammer (I/Q)", "Sources"}, {"gnsssim", "GNSS L1 C/A generator (I/Q)", "Sources"}, {"noisereal", "Noise source (real)", "Sources"},
+        {"noiseiq", "Noise source (I/Q)", "Sources"}, {"chirpjam", "Chirp / sweep jammer (I/Q)", "Sources"}, {"gnsssim", "GNSS L1 C/A generator (I/Q)", "Sources"}, {"gnssl1", "GNSS L1 C/A full signal (nav data, fix)", "Sources"}, {"noisereal", "Noise source (real)", "Sources"},
         {"bitsrc", "Bit source (random / PRBS)", "Sources"}, {"patsrc", "Pattern source", "Sources"}, {"msgsrc", "Message source", "Sources"},
-        {"filesrc", "File source (I/Q / audio)", "Sources"}, {"audioin", "Audio in (microphone / file)", "Sources"}, {"udpsrc", "UDP receive", "Sources"}, {"tcpsrc", "TCP client (receive)", "Sources"},
+        {"filesrc", "File source (I/Q / audio)", "Sources"}, {"sigbank", "Signal bank (record / replay)", "Sources"}, {"audioin", "Audio in (microphone / file)", "Sources"}, {"udpsrc", "UDP receive", "Sources"}, {"tcpsrc", "TCP client (receive)", "Sources"},
         {"zmqsub", "ZeroMQ SUB (receive)", "Sources"}, {"tune", "Tune (the decoder's frequency, Doppler)", "Sources"},
         // arithmetic and types
         {"add", "Add  (a + b)", "Math"}, {"sub", "Subtract  (a - b)", "Math"}, {"mul", "Multiply  (a x b)", "Math"},
@@ -1434,7 +1440,7 @@ inline const std::vector<BlockInfo>& blockList() {
         // demodulators
         {"fm", "FM demodulator", "Demodulate"}, {"am", "AM demodulator", "Demodulate"}, {"ssb", "SSB / real part", "Demodulate"},
         {"phase", "Phase demodulator", "Demodulate"}, {"fsktones", "FSK tone detector", "Demodulate"}, {"matrix", "Stereo matrix", "Demodulate"},
-        {"lora", "LoRa receiver", "Demodulate"}, {"gfsk", "GFSK / GMSK demodulator", "Demodulate"},
+        {"lora", "LoRa receiver", "Demodulate"}, {"gfsk", "GFSK / GMSK demodulator", "Demodulate"}, {"morserx", "Morse decoder (CW to text)", "Demodulate"},
         // synchronisation and decisions
         {"symsync", "Symbol sync (real)", "Sync"}, {"clockiq", "Clock recovery (I/Q)", "Sync"}, {"decide", "Slicer (decision)", "Sync"},
         {"threshold", "Threshold (with hysteresis)", "Sync"}, {"slicer", "Clock recovery + slicer", "Sync"}, {"costas", "Costas loop", "Sync"},
@@ -1442,7 +1448,7 @@ inline const std::vector<BlockInfo>& blockList() {
         {"fll", "FLL band-edge (coarse carrier)", "Sync"}, {"equalizer", "Equalizer (CMA / LMS)", "Sync"},
         // the transmitter's side
         {"levels", "Bits to levels (NRZ, 4-level ...)", "Modulate"}, {"psk", "Bits to PSK / QAM symbols", "Modulate"},
-        {"fmmod", "FM modulator", "Modulate"}, {"ammod", "AM modulator", "Modulate"}, {"mpx", "FM stereo + RDS encoder (MPX)", "Modulate"}, {"voicemod", "Voice modulator (FM, AM, SSB)", "Modulate"},
+        {"fmmod", "FM modulator", "Modulate"}, {"ammod", "AM modulator", "Modulate"}, {"mpx", "FM stereo + RDS encoder (MPX)", "Modulate"}, {"voicemod", "Voice modulator (FM, AM, SSB)", "Modulate"}, {"morsetx", "Morse keyer (text to CW)", "Modulate"},
         {"convenc", "Convolutional encoder (K=7, 1/2)", "Modulate"}, {"hdlcframer", "HDLC framer", "Modulate"},
         {"loramod", "LoRa modulator", "Modulate"}, {"convenc2", "Convolutional encoder (any K, rate, puncturing)", "Modulate"},
         // bits
@@ -1469,7 +1475,7 @@ inline const std::vector<BlockInfo>& blockList() {
         {"constel", "Constellation / XY", "Displays"}, {"histogram", "Histogram", "Displays"}, {"eye", "Eye diagram", "Displays"},
         {"probe", "Number display (probe)", "Displays"}, {"text", "Text display", "Displays"}, {"bits", "Bits / symbols view", "Displays"},
         {"framesview", "Frames view (hex)", "Displays"}, {"ax25", "AX.25 packets", "Displays"}, {"image", "Image view", "Displays"},
-        {"analyzer", "Analyzer", "Displays"},
+        {"analyzer", "Analyzer", "Displays"}, {"gnssacq", "GNSS satellite list (acquisition)", "Displays"},
         // code
         {"script", "Script (Lua)", "Code"}, {"plugin", "Plugin (native .dll / .so)", "Code"},
         {"subchain", "Subchain (a saved chain as a block)", "Code"}, {"subin", "Subchain input", "Code"}, {"subout", "Subchain output", "Code"},
@@ -1496,6 +1502,8 @@ inline const char* blockTags(const std::string& t) {
         {"srciq", "generator oscillator nco tone carrier sine cosine complex exponential test signal generator sygnalu nosna ton sinus oscylator"},
         {"srcreal", "generator oscillator tone sine square triangle sawtooth ramp dc constant function generator sinus prostokat trojkat pila stala sygnal testowy"},
         {"gnsssim", "gnss gps l1 c/a ca code generator spoofing spoof simulator galileo satellite navigation 1575 ephemeris doppler constellation nawigacja satelitarna generator symulator spoofing"},
+        {"gnssacq", "gnss gps acquisition satellite list prn doppler code phase c/n0 cno receiver sky view akwizycja lista satelitow odbior monitor widoczne satelity"},
+        {"gnssl1", "gnss gps l1 c/a full signal navigation message ephemeris position fix spoofing spoof lnav subframe nav data location pelny sygnal nawigacyjny efemerydy pozycja fix spoofing lokalizacja"},
         {"chirpjam", "chirp sweep jammer gnss gps l1 interference jamming swept carrier zaklocanie zaglusz zakloceniaarka pasma"},
         {"noiseiq", "awgn gaussian white noise channel model snr test szum bialy gaussa kanal"},
         {"noisereal", "awgn gaussian uniform white noise dither test szum bialy gaussa rownomierny"},
@@ -1610,6 +1618,9 @@ inline const char* blockTags(const std::string& t) {
         {"wavsink", "wav file record save output iq recording zapis nagrywanie plik"},
         {"bytesink", "file record save bytes binary output dump zapis plik binarny"},
         {"filesrc", "file recording playback wav sigmf iq cf32 cs16 cs8 cu8 rtl_sdr hackrf replay test vector nagranie plik odtwarzanie"},
+        {"morsetx", "morse cw text message keyer send telegraphy ham transmit beacon alfabet morsa telegrafia wiadomosc tekst nadawanie klucz"},
+        {"morserx", "morse cw decoder text telegraphy ham receive alfabet morsa telegrafia dekoder odbior tekst"},
+        {"sigbank", "signal bank library recordings replay capture record playback switch delete trash remote key fob 433 replay attack list store multiple bank sygnalow nagrania odtwarzanie przechwycone pilot replay przelaczanie kosz usun"},
         {"udpsrc", "udp network receive socket gnu radio gqrx stream iq audio siec odbior"},
         {"tcpsrc", "tcp client network receive socket gnu radio rtl_tcp stream iq siec odbior klient"},
         {"zmqsub", "zeromq zmq sub subscribe gnu radio network receive siec odbior"},
@@ -1706,6 +1717,8 @@ inline std::unique_ptr<Block> makeBlockRaw(const std::string& t) {
     if (t == "srciq") return std::make_unique<SignalSourceIQ>();
     if (t == "srcreal") return std::make_unique<SignalSourceReal>();
     if (t == "gnsssim") return std::make_unique<GnssGen>();
+    if (t == "gnssl1") return std::make_unique<GnssL1Full>();
+    if (t == "gnssacq") return std::make_unique<GnssAcq>();
     if (t == "chirpjam") return std::make_unique<ChirpJammer>();
     if (t == "noiseiq") return std::make_unique<NoiseSource>(true);
     if (t == "noisereal") return std::make_unique<NoiseSource>(false);
@@ -1772,6 +1785,9 @@ inline std::unique_ptr<Block> makeBlockRaw(const std::string& t) {
     if (t == "lenpkt") return std::make_unique<LengthPackets>();
     if (t == "fields") return std::make_unique<FieldsBlock>();
     if (t == "filesrc") return std::make_unique<FileSourceBlock>();
+    if (t == "morsetx") return std::make_unique<MorseTx>();
+    if (t == "morserx") return std::make_unique<MorseRx>();
+    if (t == "sigbank") return std::make_unique<SignalBankBlock>();
     if (t == "udpsrc") return std::make_unique<UdpSource>();
     if (t == "tcpsrc") return std::make_unique<TcpSource>(false);
     if (t == "zmqsub") return std::make_unique<TcpSource>(true);

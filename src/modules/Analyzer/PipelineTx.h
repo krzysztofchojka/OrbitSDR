@@ -4,6 +4,7 @@
 //    - Audio in: the microphone / a sound card, or a WAV / MP3 / FLAC file;
 //    - Voice modulator: NFM, AM, USB, LSB, WFM from audio, with the filters,
 //      level control and limiter a transmitter needs;
+//    - Morse keyer / decoder: text to CW and back,
 //    - HackRF transmitter: I/Q on the air (src/HackRfTx.h).
 //
 //  A chain has one key (TxKey). The transmitter's TRANSMIT button and the
@@ -698,6 +699,180 @@ inline std::vector<CF> morseIq(const std::string& textIn, double wpm, double ton
     return out;
 }
 
+// ---------------------------------------------------------------------
+//  Text in Morse code: sent and received
+// ---------------------------------------------------------------------
+// The text typed into the block (Send) and every frame that comes in (Message source, Script ...)
+class MorseTx : public Block {
+    std::deque<std::string> waiting;
+    std::vector<CF> iq;
+    size_t pos = 0;
+    GenClock clk;
+    bool myKey = false;      // Send pressed the transmitter's key: it goes up after the message
+    std::string now;
+public:
+    MorseTx() {
+        type = "morsetx"; title = "Morse keyer (text to CW)"; category = "Modulate"; ins = {{"frames (text)", PT::Frames}};
+        setOuts({{"I/Q", PT::IQ}});
+        addText("m", "Message", "CQ CQ TEST");
+        addNum("wpm", "Speed", 20, 5, 50, 1, "wpm");
+        addChoice("as", "Sent as", {"CW (carrier on / off)", "tone, FM", "tone, AM"});
+        addNum("tone", "Tone", 700, -3000, 3000, 50, "Hz");
+        addChoice("link", "Send button", {"sends and transmits", "only sends"});
+    }
+    std::vector<std::string> buttons() const override { return {"Send", "Cancel"}; }
+    void onButton(int i) override {
+        if (i == 1) {
+            waiting.clear(); iq.clear(); pos = 0;
+            if (myKey && key) key->on = false;
+            myKey = false;
+            return;
+        }
+        if (morseIq(text("m"), 50, 700, IdKind::Cw).empty()) return;
+        waiting.push_back(text("m"));
+        if (choice("link") == 0 && key && !key->on) key->on = myKey = true;
+    }
+    std::string status() const override {
+        if (pos < iq.size()) {
+            char b[64];
+            std::snprintf(b, sizeof(b), "%.0f / %.0f s: ", pos / 48000.0, iq.size() / 48000.0);
+            return b + now.substr(0, 40) + (waiting.empty() ? "" : "  (+" + std::to_string(waiting.size()) + ")");
+        }
+        return waiting.empty() ? "type a message, press Send" : "waiting for the transmitter";
+    }
+    void process(const std::vector<const Stream*>& in) override {
+        Stream& o = out[0]; o.clear(); o.type = PT::IQ; o.rate = 48000;
+        if (in[0]) for (const auto& f : in[0]->frames) {
+            const std::string t(f.begin(), f.end());
+            if (waiting.size() < 50 && !morseIq(t, 50, 700, IdKind::Cw).empty()) waiting.push_back(t);
+        }
+        const size_t n = clk.take(tick, 48000);
+        if (myKey && key && !key->on) { myKey = false; waiting.clear(); iq.clear(); pos = 0; }   // STOP, or the radio failed
+        // a transmitter in the chain: only while it is ready for the samples
+        if (key && key->transmitters > 0 && !key->onAir) return;
+        if (pos >= iq.size()) {
+            iq.clear(); pos = 0;
+            if (waiting.empty()) {
+                if (myKey && key) key->on = false;
+                myKey = false;
+                return;
+            }
+            now = waiting.front(); waiting.pop_front();
+            iq = morseIq(now, num("wpm"), num("tone"), (IdKind)choice("as"));
+            // the gaps are far below hearing, not empty: they belong to the message
+            for (CF& v : iq) if (std::norm(v) < 1e-9f) v = CF(3e-5f, 0.0f);
+            o.newBurst = true;
+        }
+        const size_t k = std::min(n, iq.size() - pos);
+        o.iq.assign(iq.begin() + (long)pos, iq.begin() + (long)(pos + k));
+        pos += k;
+    }
+};
+
+// Morse to text (the receiver tab's CW decoder): follows a carrier within 300 Hz of the tone, 5 - 50 wpm
+class MorseRx : public Block {
+    cw::Decoder dec;
+    NarrowChannel ch;
+    std::vector<Complex> x;
+    std::vector<std::complex<float>> y;
+    std::string word, message, shown;
+    double quiet = 0.0;
+
+    // The tone anywhere in the channel: the strongest line of a spectrum averaged over about half
+    // a second. The decoder itself follows a tone within 300 Hz of the place found here.
+    double at = 0.0;                       // where the decoder listens, Hz from the channel's middle
+    double held = 0.0;                     // the power of the tone there (forgotten slowly, pauses don't count)
+    std::vector<CF> past;                  // the last 2 s: decoded again from the new place
+    std::vector<Complex> win;
+    std::vector<double> avg;
+    void listenAt(double hz, double rate) {
+        at = hz;
+        ch.configure(rate, at, 2000.0, 400.0, 300.0, 2.0);
+        ch.reset();
+        dec.restart();
+    }
+    // true: another place
+    bool findTone(const std::vector<CF>& iq, double rate) {
+        size_t n = 256;
+        while (n < 65536 && rate / n > 8.0) n *= 2;
+        if (avg.size() != n) { avg.assign(n, 0.0); win.clear(); held = 0.0; }
+        bool moved = false;
+        for (const CF& v : iq) {
+            const double w = 0.5 - 0.5 * std::cos(2.0 * PI_D * win.size() / n);
+            win.emplace_back(v.real() * w, v.imag() * w);
+            if (win.size() < n) continue;
+            fft(win);
+            size_t best = 0;
+            for (size_t k = 0; k < n; k++) {
+                avg[k] += 0.4 * (std::norm(win[k]) - avg[k]);
+                if (avg[k] > avg[best]) best = k;
+            }
+            win.clear();
+            const auto power = [&](long k) { return avg[((k % (long)n) + (long)n) % (long)n]; };
+            const double floor = std::max(1e-30, cw::noiseBeside(power, (long)best, rate / n)), peak = avg[best];
+            const double hz = (best < n / 2 ? (double)best : (double)best - (double)n) * rate / n;
+            held *= std::pow(10.0, -0.3 * n / rate);   // 3 dB a second
+            const long c = std::lround(at * n / rate), r = std::lround(300.0 * n / rate);
+            for (long k = c - r; k <= c + r; k++) if (power(k) > 10.0 * floor) held = std::max(held, power(k));
+            if (peak > 10.0 * floor && peak > 2.0 * held && std::fabs(hz - at) > 100.0) { at = hz; held = peak; moved = true; }
+        }
+        return moved;
+    }
+public:
+    MorseRx() {
+        type = "morserx"; title = "Morse decoder (CW to text)"; category = "Demodulate"; ins = {{"I/Q", PT::IQ}};
+        setOuts({{"messages", PT::Frames}, {"words", PT::Frames}});
+        addChoice("find", "Listen", {"to the strongest tone", "near the Tone (+-300 Hz)"});
+        addNum("tone", "Tone (from the channel's middle)", 700, -100000, 100000, 50, "Hz");
+        addNum("end", "Message ends after", 2, 0.5, 30, 0.5, "s", 1);
+        dec.lookAhead = true;
+        dec.onText = [this](const std::string& s) { word += s; };
+    }
+    bool wantsSteadyGain() const override { return true; }
+    void reset() override { dec.restart(); past.clear(); win.clear(); avg.clear(); held = 0.0; word.clear(); message.clear(); quiet = 0.0; }
+    std::string status() const override {
+        char b[80];
+        std::snprintf(b, sizeof(b), "%s%.0f wpm, tone %+.0f Hz  ", dec.squelchOpen ? "" : "quiet, ", dec.wpm(), at + dec.tone());
+        return b + (shown.size() > 40 ? shown.substr(shown.size() - 40) : shown);
+    }
+    void process(const std::vector<const Stream*>& in) override {
+        for (Stream& o : out) { o.clear(); o.type = PT::Frames; o.rate = 0; if (in[0]) o.freqHz = in[0]->freqHz; }
+        if (!in[0] || in[0]->rate < 2000) return;
+        const double rate = in[0]->rate;
+        const bool any = choice("find") == 0;
+        if (changed(rate)) { listenAt(num("tone"), rate); past.clear(); held = 0.0; }
+        const std::vector<CF>* from = &in[0]->iq;
+        if (any) {
+            past.insert(past.end(), in[0]->iq.begin(), in[0]->iq.end());
+            const size_t keep = (size_t)(2.0 * rate);
+            if (past.size() > keep * 2) past.erase(past.begin(), past.end() - keep);
+            if (findTone(in[0]->iq, rate)) {   // from 2 s back: the beginning was at the old place
+                listenAt(at, rate);
+                if (past.size() > keep) past.erase(past.begin(), past.end() - keep);
+                from = &past;
+            }
+        }
+        x.assign(from->begin(), from->end());
+        y.clear();
+        if (!x.empty()) ch.process(x.data(), x.size(), y);
+        dec.process(y.data(), y.size());
+        const auto frame = [](Stream& o, const std::string& t) { if (!t.empty()) o.frames.emplace_back(t.begin(), t.end()); };
+        for (size_t sp; (sp = word.find(' ')) != std::string::npos; word.erase(0, sp + 1)) {
+            const std::string w = word.substr(0, sp);
+            if (w.empty()) continue;
+            frame(out[1], w);
+            message += (message.empty() ? "" : " ") + w;
+            shown += w + " ";
+            if (shown.size() > 200) shown.erase(0, shown.size() - 200);
+        }
+        quiet = dec.key() || !word.empty() ? 0.0 : quiet + y.size() / 2000.0;
+        if (!message.empty() && quiet >= num("end")) { frame(out[0], message); message.clear(); }
+    }
+};
+
+// ---------------------------------------------------------------------
+//  The transmitter
+// ---------------------------------------------------------------------
 class HackRfSink : public Block {
     HackRfTx tx;
     bool sending = false;
@@ -719,7 +894,7 @@ class HackRfSink : public Block {
     // The signal on its way to the radio. Packets come in one piece, seconds of signal in one pass
     // or none for a while: what the radio's buffer has no room for waits here, and between
     // packets it gets silence (no carrier)
-    static constexpr double FULL_MS = 500.0, LOW_MS = 120.0, SILENCE_MS = 200.0;
+    static constexpr double LOW_MS = 120.0, SILENCE_MS = 200.0;
     static constexpr size_t QUEUE_MAX = 16000000;
     std::vector<CF> queue, silence;
     size_t qPos = 0;
@@ -728,26 +903,45 @@ class HackRfSink : public Block {
     // seconds without input; how long it still counts as packets (a continuous signal that misses
     // one pass is covered by the buffer: no silence is put into it)
     double quiet = 0.0, packetsFor = 0.0;
-    void clearQueue() { queue.clear(); qPos = 0; }
-    void sendSignal(const Stream* in, bool air) {
+    // On demand: TRANSMIT only arms the block; a signal at the input switches the radio on, and
+    // `hang` seconds without one off again (a receiver on the same HackRF goes on then)
+    size_t sigEnd = 0;       // the queue up to here has to go out
+    double idle = 0.0;       // seconds without a signal
+    bool stopNow = false;    // STOP pressed: what waits is not sent
+    bool demand() const { return choice("keying") == 1; }
+    static bool hasSignal(const Stream* in) {
+        if (in && in->rate > 0) for (const CF& v : in->iq) if (std::norm(v) > 1e-10f) return true;
+        return false;
+    }
+    void clearQueue() { queue.clear(); qPos = sigEnd = 0; }
+    void enqueue(const Stream* in) {
         const size_t n = in && in->rate > 0 ? in->iq.size() : 0;
         if (n && in->rate != qRate) clearQueue();
         if (in && in->rate > 0) qRate = in->rate;
-        if (!air) { clearQueue(); tx.push(nullptr, 0, qRate); return; }   // still starting: not sent
         if (qPos == queue.size()) clearQueue();
-        else if (qPos > QUEUE_MAX / 4) { queue.erase(queue.begin(), queue.begin() + (long)qPos); qPos = 0; }
+        else if (qPos > QUEUE_MAX / 4) { queue.erase(queue.begin(), queue.begin() + (long)qPos); sigEnd -= std::min(sigEnd, qPos); qPos = 0; }
+        const bool sig = hasSignal(in);
+        idle = sig ? 0.0 : idle + tick;
         if (n) {
             if (queue.size() - qPos + n > QUEUE_MAX) lost++;
-            else queue.insert(queue.end(), in->iq.begin(), in->iq.end());
+            else { queue.insert(queue.end(), in->iq.begin(), in->iq.end()); if (sig) sigEnd = queue.size(); }
         }
+    }
+    void sendSignal(const Stream* in, bool air) {
+        const size_t n = in && in->rate > 0 ? in->iq.size() : 0;
+        if (!air && !demand()) { if (in && in->rate > 0) qRate = in->rate; clearQueue(); tx.push(nullptr, 0, qRate); return; }   // still starting: not sent
+        enqueue(in);
+        if (!air) { tx.push(nullptr, 0, qRate); return; }
         quiet = n ? 0.0 : quiet + tick;
         packetsFor = quiet > 0.08 ? 2.0 : packetsFor - tick;
         const double have = tx.bufferMs();
-        const size_t k = std::min(queue.size() - qPos, (size_t)(std::max(0.0, FULL_MS - have) / 1000.0 * qRate));
+        const size_t k = std::min(queue.size() - qPos, (size_t)(std::max(0.0, std::max(500.0, num("buf") + 350.0) - have) / 1000.0 * qRate));
         tx.push(queue.data() + qPos, k, qRate);
         qPos += k;
-        if (!n && packetsFor > 0.0 && qPos == queue.size() && have < LOW_MS && qRate > 0) {
-            silence.assign((size_t)((SILENCE_MS - have) / 1000.0 * qRate), CF(0, 0));
+        // (while the buffer still collects its samples: enough for it to start)
+        const double upTo = tx.collecting() ? std::max(SILENCE_MS, num("buf") + 50.0) : SILENCE_MS;
+        if (!n && packetsFor > 0.0 && qPos == queue.size() && have < (tx.collecting() ? upTo : LOW_MS) && qRate > 0) {
+            silence.assign((size_t)((upTo - have) / 1000.0 * qRate), CF(0, 0));
             tx.push(silence.data(), silence.size(), qRate);
         }
     }
@@ -755,15 +949,25 @@ class HackRfSink : public Block {
     HackRfTx::Settings settings() const {
         HackRfTx::Settings s;
         s.serial = text("serial");
+        const Param* d = param("dev");
+        if (d && (int)d->v >= (int)d->fixed.size()) {   // "HackRF 373f2823"
+            std::string n = d->show();
+            const size_t gone = n.find(Block::GONE);
+            if (gone != std::string::npos) n.erase(gone);
+            s.serial = n.substr(n.rfind(' ') + 1);
+        }
         s.freqHz = num("f") * 1e6; s.loOffsetHz = num("lo") * 1000.0; s.ppm = num("ppm");
         s.vgaDb = (int)num("vga"); s.levelDb = num("level"); s.amp = choice("amp") == 1;
-        s.maxSeconds = num("max");
+        s.maxSeconds = choice("maxen") == 1 ? 0.0 : num("max");   // 0 = no time limit (continuous)
+        s.dutyGuard = choice("duty") == 1;
+        s.dutyOnMax = num("dutymax");
+        s.bufferMs = num("buf");
         return s;
     }
     std::string refuse(const Stream* in) const {
         if (!in) return "nothing is connected";
-        if (in->rate <= 0) return "no signal comes in";
-        if (in->rate > HackRfTx::MAX_IN_RATE) return "the signal's sample rate is above 8 MS/s";
+        if (in->rate <= 0 && !demand()) return "no signal comes in";
+        if (in->rate > HackRfTx::MAX_IN_RATE) return "the signal's sample rate is above 8 MS/s: put a Resample (I/Q) before it";
         if (choice("id") != 0 && morseIq(text("call"), 100, 700, IdKind::Cw).empty()) return "type your callsign, or switch the station ID off";
         return "";
     }
@@ -771,11 +975,27 @@ public:
     HackRfSink() {
         type = "hackrftx"; title = "HackRF transmitter"; category = "Sinks"; ins = {{"I/Q", PT::IQ}};
         isTransmitter = true;
+        Param& d = addChoice("dev", "Radio", {"any HackRF"});
+        d.dynamic = true;
+        d.fixed = {"any HackRF"};
+        d.source = []() {
+            std::vector<std::string> v;
+            for (const auto& n : HackRfTx::devices()) v.push_back("HackRF " + n.substr(n.size() > 8 ? n.size() - 8 : 0));
+            return v;
+        };
         addNum("f", "Frequency", 434.5, 0.1, 6000, 0.0125, "MHz", 4);
         addNum("vga", "TX gain", 0, 0, HackRfTx::VGA_MAX, 1, "dB");
         addChoice("amp", "Amplifier", {"off", "on (about +11 dB)"});
         addNum("level", "Digital level", -12, -40, 0, 1, "dB");
+        addChoice("keying", "Transmits", {"while TRANSMIT is on", "on demand: only while a signal comes in"});
+        addNum("hang", "Off after silence of", 0.5, 0.05, 10, 0.1, "s", 2);
+        showOnly("hang", "keying", {1});
+        addChoice("maxen", "Transmit time limit", {"on (stops after the time below)", "OFF - continuous (needs cooling!)"});
         addNum("max", "Stop after", 120, 1, 3600, 10, "s");
+        showOnly("max", "maxen", {0});
+        addChoice("duty", "Amp duty guard", {"off", "on"}, 1);
+        addNum("dutymax", "Amp on-air limit", 180, 10, 1800, 10, "s");
+        showOnly("dutymax", "duty", {1});
         addNum("lo", "Carrier leak moved by", 0, -500, 500, 50, "kHz");
         addNum("ppm", "Frequency correction", 0, -100, 100, 0.1, "ppm", 1);
         addChoice("id", "Station ID (Morse)", {"off", "before every transmission", "before and after"});
@@ -784,17 +1004,27 @@ public:
         addNum("tone", "ID tone", 700, -3000, 3000, 50, "Hz");
         addNum("wpm", "ID speed", 20, 5, 50, 1, "wpm");
         for (const char* k : {"call", "idm", "tone", "wpm"}) showOnly(k, "id", {1, 2});
-        addText("serial", "Serial number (empty: any)", "");
+        addNum("buf", "Buffer (network: more)", 150, 50, 1200, 50, "ms");
+        addText("serial", "Serial number", "").hidden = true;   // chains saved before `dev`
     }
-    std::vector<std::string> buttons() const override { return {key && key->on ? "STOP" : "TRANSMIT"}; }
-    void onButton(int) override { if (key) key->on = !key->on; msg.clear(); }
+    bool pressed() const { return key && (key->on || (sending && demand())); }
+    std::vector<std::string> buttons() const override { return {pressed() ? "STOP" : "TRANSMIT"}; }
+    void onButton(int) override {
+        if (!key) return;
+        stopNow = pressed();
+        key->on = !stopNow;
+        msg.clear();
+    }
     sf::Vector2f viewSize() const override { return {240.0f, 34.0f}; }
     std::string status() const override {
         auto& t = const_cast<HackRfTx&>(tx);
+        const std::string warn = choice("maxen") == 1
+            ? "  [!] no time limit: continuous TX - ensure cooling (die-temp auto-stop still guards at the chip's limit)" : "";
         if (tx.now() == HackRfTx::State::Off) {
-            if (!msg.empty()) return msg;
+            if (!msg.empty()) return msg + warn;
+            if (key && key->on && demand()) return "ready: transmits when a signal comes in" + warn;
             const std::string b = HackRfTx::sensitiveBand(num("f") * 1e6, num("f") * 1e6);
-            return b.empty() ? "off the air" : "note: " + b;
+            return (b.empty() ? "off the air" : "note: " + b) + warn;
         }
         std::string s = t.radio();
         char b[96];
@@ -805,8 +1035,11 @@ public:
         if (tx.tooLoud()) s += ", too loud: clipped";
         const int tc = tx.temperature();
         if (tc > -200) { std::snprintf(b, sizeof(b), ", %d C%s", tc, tc >= HackRfTx::tempStop() - 10 ? " (hot!)" : ""); s += b; }
-        if (choice("amp") == 1) s += " - amp on: use an antenna or a 50 ohm load";
-        return s;
+        if (choice("amp") == 1) {
+            if (choice("duty") == 1) { std::snprintf(b, sizeof(b), ", amp %.0f/%.0f s", tx.ampHeat(), num("dutymax")); s += b; }
+            s += " - amp on: use an antenna or a 50 ohm load";
+        }
+        return s + warn;
     }
     void drawView(const Draw& d, const sf::FloatRect& r) override {
         const auto st = tx.now();
@@ -815,7 +1048,7 @@ public:
         char b[64];
         if (air && phase != Phase::Signal) std::snprintf(b, sizeof(b), "ON AIR  ID: %.20s", text("call").c_str());
         else if (air) std::snprintf(b, sizeof(b), "ON AIR  %.4f MHz  %.0f s", num("f"), tx.seconds());
-        else std::snprintf(b, sizeof(b), "%s", st == HackRfTx::State::Starting ? "starting..." : "off the air");
+        else std::snprintf(b, sizeof(b), "%s", st == HackRfTx::State::Starting ? "starting..." : key && key->on && demand() ? "ready, off the air" : "off the air");
         d.text(b, r.position.x + 10, r.position.y + r.size.y / 2 - 8, 13, air ? sf::Color::White : sf::Color(150, 150, 160));
     }
     void process(const std::vector<const Stream*>& in) override {
@@ -826,9 +1059,14 @@ public:
             if (!no.empty()) { msg = no; key->on = false; }
         }
         if (!sending) {
-            if (!key->on) return;
+            if (!key->on) { stopNow = false; return; }
+            if (demand()) {
+                key->onAir = true;   // the sources may send: that is what switches the radio on
+                if (!hasSignal(in[0])) return;
+            }
             msg.clear();
-            clearQueue(); lost = 0; quiet = 0.0; packetsFor = 1.0;
+            clearQueue(); lost = 0; quiet = 0.0; packetsFor = 1.0; idle = 0.0;
+            if (demand()) enqueue(in[0]);
             makeId();
             phase = idIq.empty() ? Phase::Signal : Phase::IdBefore;
             tx.start(settings());
@@ -837,6 +1075,19 @@ public:
         }
         tx.update(settings());
         const bool air = tx.now() == HackRfTx::State::OnAir;
+        if (demand()) {
+            if (stopNow) { stopNow = false; tx.stop(); sending = false; clearQueue(); return; }
+            if (key->on) key->onAir = true;
+            if (phase == Phase::IdBefore) { enqueue(in[0]); if (air && sendId()) phase = Phase::Signal; }
+            else if (phase == Phase::Signal) {
+                sendSignal(in[0], air);
+                // a source that let the key go: what it sent still goes out
+                if (qPos >= sigEnd && (!key->on || idle > num("hang")) && (air || !sigEnd)) {
+                    if (choice("id") == 2) { makeId(); phase = Phase::IdAfter; } else { tx.stop(); sending = false; }
+                }
+            } else if (!air || sendId()) { tx.stop(); sending = false; }
+            return;
+        }
         if (phase == Phase::IdBefore) {
             if (!key->on) { tx.stop(); sending = false; return; }
             if (air && sendId()) phase = Phase::Signal;

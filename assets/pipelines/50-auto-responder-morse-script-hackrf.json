@@ -1,0 +1,21 @@
+{
+  "preset": "Automatic answer: listen, decide in a script, transmit (HackRF)",
+  "description": "Listens for Morse code, a Lua script decides, the HackRF answers and listens again. The same HackRF can receive. Nothing is sent until TRANSMIT arms it",
+  "name": "Automatic answer",
+  "nodes": [
+    {"id": 1, "type": "input", "x": 20, "y": 20},
+    {"id": 2, "type": "morserx", "x": 20, "y": 150, "params": {"tone": 700, "end": 2}},
+    {"id": 3, "type": "script", "x": 330, "y": 20, "params": {"code": "-- Answers a Morse message that has the word in ARG, at most once in P[1] seconds.\nlocal now, last = 0, -1e9\nfunction on_tick(dt) now = now + dt end\nfunction on_frame(s)\n  show(\"heard\", s)\n  if not s:upper():find(ARG:upper(), 1, true) then return end\n  if now - last < P[1] then show(\"answer\", \"too soon, not sent\"); return end\n  last = now\n  emit(\"VVV R R HEARD YOU\")\n  show(\"answer\", \"sent\")\nend\n", "p1": 10, "arg": "QRV"}},
+    {"id": 4, "type": "morsetx", "x": 20, "y": 440, "params": {"m": "QRV", "wpm": 20}},
+    {"id": 5, "type": "hackrftx", "x": 330, "y": 440, "params": {"f": 434.5, "vga": 0, "amp": 0, "level": -12, "max": 60, "keying": 1, "hang": 0.5, "id": 1, "call": ""}},
+    {"id": 6, "type": "text", "x": 700, "y": 440},
+    {"id": 7, "type": "comment", "x": 1000, "y": 20, "params": {"text": "# Automatic answer\n- Type your Callsign, press TRANSMIT: the block says ready, the radio still receives\n- A message with QRV in it (the script's ARG) is answered. Edit code changes what is answered and how\n- STOP disarms it\n# Your own\n- Any decoder that gives frames can take the Morse decoder's place, and any modulator the Morse keyer's\n- With a separate receiver the chain hears its own answer: don't answer with the word you listen for"}}
+  ],
+  "links": [
+    {"from": 1, "out": 0, "to": 2, "in": 0},
+    {"from": 2, "out": 0, "to": 3, "in": 0},
+    {"from": 3, "out": 0, "to": 4, "in": 0},
+    {"from": 4, "out": 0, "to": 5, "in": 0},
+    {"from": 2, "out": 0, "to": 6, "in": 0}
+  ]
+}

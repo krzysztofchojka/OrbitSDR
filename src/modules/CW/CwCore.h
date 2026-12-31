@@ -43,6 +43,21 @@ inline const char* morseToChar(const std::string& code) {
     return nullptr;
 }
 
+// The noise next to a line of a circular power spectrum: the median from 10 to 120 Hz away, of the
+// side that has more. (In a narrow channel most of the spectrum is behind its filter: compared with
+// that, plain noise in the channel looks like a tone.)
+inline double noiseBeside(const std::function<double(long)>& power, long bin, double binHz) {
+    const long from = std::max(2L, std::lround(10.0 / binHz)), to = std::max(from + 4, std::lround(120.0 / binHz));
+    double most = 0.0;
+    for (int side : {-1, 1}) {
+        std::vector<double> v;
+        for (long d = from; d <= to; d++) v.push_back(power(bin + side * d));
+        std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
+        most = std::max(most, v[v.size() / 2]);
+    }
+    return most;
+}
+
 class Decoder {
     static constexpr double FS = 2000.0;
     static constexpr int STEP = 10;            // 5 ms envelope steps
@@ -59,6 +74,7 @@ class Decoder {
     struct Bq { double b0, b1, b2, a1, a2, z1 = 0, z2 = 0;
         double run(double x) { const double y = b0 * x + z1; z1 = b1 * x - a1 * y + z2; z2 = b2 * x - a2 * y; return y; } };
     Bq lpI[2], lpQ[2];
+    int skip = NFFT, warm = 20;   // lookAhead: samples until the delayed signal is there, steps until the filters settled
     double envAcc = 0.0;
     int envCnt = 0;
 
@@ -109,11 +125,17 @@ class Decoder {
         }
         std::vector<double> s = p;
         std::nth_element(s.begin(), s.begin() + s.size() / 2, s.end());
-        const double median = std::max(1e-30, s[s.size() / 2]);
+        double median = std::max(1e-30, s[s.size() / 2]);
+        if (lookAhead) median = std::max(median, noiseBeside([&](long k) { return std::norm(buf[((k % NFFT) + NFFT) % NFFT]); }, best, FS / NFFT));
+        // a little more than the largest of some 600 bins of noise is (it opened the squelch now and then)
+        const double open = lookAhead ? 14.0 : 11.0;
         toneSnrDb = 10.0 * std::log10(bestP / median);
         // follow a clear carrier; keep the old one while it is quiet (between words)
-        if (toneSnrDb > 11.0) squelchHold = 3; else if (squelchHold > 0) squelchHold--;
-        if (toneSnrDb > 12.0) {
+        if (toneSnrDb > open) squelchHold = 3; else if (squelchHold > 0) squelchHold--;
+        // the tone is at least this strong (more: it wasn't there all the second): the key threshold
+        // is above the noise before the first mark comes, not only after it
+        if (lookAhead && toneSnrDb > open) sigLevel = std::max(sigLevel, std::sqrt(bestP) / (NFFT / 2));
+        if (toneSnrDb > open + (lookAhead ? 0.0 : 1.0)) {
             const double f = best * (FS / NFFT);
             if (std::fabs(f - toneHz) > 8.0) toneHz = f;
             else toneHz += 0.3 * (f - toneHz);
@@ -122,7 +144,7 @@ class Decoder {
 
     void step(double e) {
         env = e;
-        if (!levelsInit) { noiseLevel = e; sigLevel = 3.0 * e; levelsInit = true; }
+        if (!levelsInit) { noiseLevel = e; sigLevel = std::max(sigLevel, 3.0 * e); levelsInit = true; }
         const double span = std::max(0.0, sigLevel - noiseLevel);
         const double hi = noiseLevel + 0.55 * span, lo = noiseLevel + 0.40 * span;
         // a clear tone in the spectrum (see searchTone) opens the squelch; pure noise never does
@@ -137,7 +159,43 @@ class Decoder {
             if (e > sigLevel) sigLevel += 0.3 * (e - sigLevel);
         }
         if (!squelchOpen) down = false;
+        keyed(down);
+    }
 
+    // lookAhead: the key from the envelope just before and after each moment, not from remembered
+    // levels. A radio's AGC turns the gain down by tens of dB within the first letters of a strong
+    // signal (and up again in the pauses): with a remembered level all the rest was too weak.
+    static constexpr int AHEAD = 80;          // 0.4 s of envelope after the moment decided
+    std::vector<double> envs;                 // the envelope, 5 ms steps, the newest last
+    void stepAhead(double e) {
+        env = e;
+        envs.push_back(e);
+        if (envs.size() > 2000) envs.erase(envs.begin(), envs.end() - 600);
+        const long at = (long)envs.size() - 1 - AHEAD;
+        if (at < 0) return;
+        const double now = envs[at];
+        // the marks around: the further away, the less they count
+        const double fade = std::pow(10.0, -FADE_DB / 20.0 / dotSteps);
+        double before = now, after = now, f = 1.0;
+        for (long d = 1; d <= AHEAD; d++) {
+            f *= fade;
+            after = std::max(after, envs[at + d] * f);
+            if (at - d >= 0) before = std::max(before, envs[at - d] * f);
+        }
+        // the noise: the quiet part of the last 12 dots (always has a space in it)
+        const long from = std::max(0L, at - std::lround(std::max(40.0, 12.0 * dotSteps)));
+        std::vector<double> q(envs.begin() + from, envs.end());
+        std::nth_element(q.begin(), q.begin() + q.size() / 7, q.end());
+        const double noise = q[q.size() / 7];
+        noiseLevel = noise; sigLevel = std::max(before, after);
+        squelchOpen = squelchHold > 0 && now > NOISE_X * noise;
+        // a space is lower than both sides; where the gain stepped, only than one of them (at most
+        // 12 dB or so: far below either it is the filter's tail)
+        keyed(squelchOpen && now > (keyDown ? 0.42 : 0.5) * std::min(before, after) && now > 0.12 * std::max(before, after));
+    }
+    static constexpr double FADE_DB = 8.0, NOISE_X = 5.0;
+
+    void keyed(bool down) {
         if (down == keyDown) {
             runSteps++;
             if (!keyDown) {
@@ -172,6 +230,9 @@ public:
     std::function<void(const std::string&)> onText;
     double toneSnrDb = 0.0;
     bool squelchOpen = false;
+    // Decode the signal 1 s late: the tone search has seen all of it by then, so the first
+    // letters of a transmission aren't lost while the tone is being found
+    bool lookAhead = false;
 
     Decoder() {
         lpI[0] = lowpass(60.0, FS, 0.5412); lpI[1] = lowpass(60.0, FS, 1.3066);
@@ -190,21 +251,32 @@ public:
         sigLevel = 0.0; noiseLevel = 1e-9; levelsInit = false; squelchHold = 0;
     }
 
+    // Another channel: nothing of the old one stays (lookAhead: starts when 1 s has come in)
+    void restart() {
+        reset();
+        std::fill(hist.begin(), hist.end(), std::complex<float>(0.0f, 0.0f));
+        sinceSearch = 0; toneHz = 0.0; toneSnrDb = 0.0; skip = NFFT; warm = 20; dotSteps = 12.0; envs.clear();
+        envAcc = 0.0; envCnt = 0;
+        for (Bq* f : {&lpI[0], &lpI[1], &lpQ[0], &lpQ[1]}) f->z1 = f->z2 = 0.0;
+    }
+
     // x: complex baseband at 2000 S/s centred on the channel
     void process(const std::complex<float>* x, size_t n) {
         const double PI2 = 2.0 * 3.14159265358979;
         for (size_t i = 0; i < n; i++) {
+            const std::complex<float> in = lookAhead ? hist[histPos] : x[i];   // (the oldest: 1 s ago)
             hist[histPos] = x[i];
             histPos = (histPos + 1) % NFFT;
             if (++sinceSearch >= NFFT / 2) { sinceSearch = 0; searchTone(); }
+            if (lookAhead && skip > 0) { skip--; continue; }
             // shift the followed tone to 0 Hz, narrow low-pass, envelope
             nco *= std::polar(1.0, -PI2 * toneHz / FS);
-            const std::complex<double> v = std::complex<double>(x[i].real(), x[i].imag()) * nco;
+            const std::complex<double> v = std::complex<double>(in.real(), in.imag()) * nco;
             double a = v.real(), b = v.imag();
             for (auto& f : lpI) a = f.run(a);
             for (auto& f : lpQ) b = f.run(b);
             envAcc += std::sqrt(a * a + b * b);
-            if (++envCnt == STEP) { step(envAcc / STEP); envAcc = 0.0; envCnt = 0; }
+            if (++envCnt == STEP) { if (lookAhead && warm > 0) warm--; else if (lookAhead) stepAhead(envAcc / STEP); else step(envAcc / STEP); envAcc = 0.0; envCnt = 0; }
             if ((i & 255) == 0) nco /= std::abs(nco);
         }
     }

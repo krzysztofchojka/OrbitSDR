@@ -1,0 +1,23 @@
+{
+  "name": "Morse loopback",
+  "nodes": [
+    {"id": 1, "type": "input", "x": 20, "y": 400},
+    {"id": 2, "type": "msgsrc", "x": 20, "y": 20, "params": {"m": "VVV TEST DE ORBIT QRV?", "every": 20}},
+    {"id": 3, "type": "morsetx", "x": 260, "y": 20, "params": {"wpm": 22, "tone": 700}},
+    {"id": 4, "type": "noiseiq", "x": 260, "y": 220, "params": {"rate": 48000}},
+    {"id": 5, "type": "add", "x": 500, "y": 20},
+    {"id": 6, "type": "morserx", "x": 740, "y": 20, "params": {"tone": 600, "end": 2}},
+    {"id": 7, "type": "text", "x": 980, "y": 20},
+    {"id": 8, "type": "script", "x": 740, "y": 220, "params": {"arg": "QRV", "code": "function on_frame(s) if s:find(ARG, 1, true) then emit('ANSWER TO ' .. s) end end"}},
+    {"id": 9, "type": "text", "x": 980, "y": 300}
+  ],
+  "links": [
+    {"from": 2, "out": 0, "to": 3, "in": 0},
+    {"from": 4, "out": 0, "to": 5, "in": 0},
+    {"from": 3, "out": 0, "to": 5, "in": 1},
+    {"from": 5, "out": 0, "to": 6, "in": 0},
+    {"from": 6, "out": 0, "to": 7, "in": 0},
+    {"from": 6, "out": 0, "to": 8, "in": 0},
+    {"from": 8, "out": 0, "to": 9, "in": 0}
+  ]
+}

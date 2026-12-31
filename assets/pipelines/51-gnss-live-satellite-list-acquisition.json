@@ -1,0 +1,17 @@
+{
+  "preset": "GNSS satellite list: which satellites are on the air (acquisition)",
+  "description": "Receive L1 1575.42 MHz on a second SDR and see the satellites live: for every PRN it finds, the Doppler, the code phase and an estimated C/N0 (a bar chart plus a text list). It acquires only - it does not track or decode the navigation message, so it gives no position fix. Pair it with the jammer/spoofer: watch satellites vanish under a jammer, or a full set of strong ones appear from the generator. Works off a receiver, or wire it from the GNSS L1 C/A generator for a bench demo.",
+  "name": "GNSS satellite list",
+  "nodes": [
+    {"id": 1, "type": "input", "x": 20, "y": 60},
+    {"id": 2, "type": "gnssacq", "x": 340, "y": 60, "params": {"intms": 8, "dopmax": 6000, "cn0": 35, "upd": 1.0}},
+    {"id": 3, "type": "text", "x": 820, "y": 60},
+    {"id": 4, "type": "spectrum", "x": 340, "y": 320},
+    {"id": 5, "type": "comment", "x": 20, "y": 320, "params": {"text": "Tune the receiver (RX tab) to 1575.42 MHz, ~2.6 MS/s, on a SECOND SDR (not the transmitting HackRF). The satellite list shows PRN, Doppler, code phase and C/N0 for every satellite acquired - no position fix (no tracking/nav decode). Under a jammer the list empties; from the spoofer/generator a full set of strong PRNs appears. For a bench demo with no sky, delete the Channel input and wire the GNSS L1 C/A generator into the satellite-list block.", "w": 300}}
+  ],
+  "links": [
+    {"from": 1, "out": 0, "to": 2, "in": 0},
+    {"from": 1, "out": 0, "to": 4, "in": 0},
+    {"from": 2, "out": 0, "to": 3, "in": 0}
+  ]
+}

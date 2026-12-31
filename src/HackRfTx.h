@@ -13,7 +13,8 @@
 //  What stops a transmission besides stop(): no data from the caller for
 //  WATCHDOG_MS (the pipeline stopped or hangs), the time limit, the USB
 //  failing, and in the radio itself missing samples (a crashed program).
-//  The radio is opened for a transmission and closed after it.
+//  The radio is opened for a transmission and closed after it. A receiver of
+//  this program that has the same radio pauses for that long (HackRfShare.h).
 // =====================================================================
 
 #include <algorithm>
@@ -30,14 +31,8 @@
 #include <thread>
 #include <vector>
 #include "RingBuffer.h"
-#ifdef ENABLE_HACKRF
-#include <hackrf.h>
-#ifdef HAVE_HACKRF_TEMPERATURE
-// present in newer libhackrf; declared here so the build works whether or not the vendored
-// header has it yet (scripts/hackrf.sh only sets HAVE_HACKRF_TEMPERATURE when the symbol exists)
-extern "C" int hackrf_read_temperature(hackrf_device* device, int8_t* temperature_c);
-#endif
-#endif
+#include "HackRfShare.h"
+#include "HackRfBoard.h"
 
 // Any-ratio polyphase resampler (complex); the ratio may be changed a little while running
 class PolyResampler {
@@ -104,6 +99,14 @@ public:
         int vgaDb = 0;               // 0 .. 47
         bool amp = false;
         double maxSeconds = 120.0;
+        double bufferMs = 150.0;     // collected before the first sample goes out: rides out gaps that long
+        // Amplifier duty-cycle guard: the power amplifier (amp on) heats up with on-air time.
+        // On firmware that reports the die temperature this is a backstop; on older firmware
+        // (no temperature) it is the only guard. "Heat" counts up by 1 s per second while the
+        // amplifier transmits and falls 1/coolRatio per second otherwise; at dutyOnMax it stops.
+        bool dutyGuard = true;       // only acts while the amplifier is on
+        double dutyOnMax = 180.0;    // amp-on seconds that trip the guard
+        double dutyCoolRatio = 2.0;  // cools this many times slower than it heats
     };
     enum class State { Off, Starting, OnAir, Ending };
 
@@ -136,6 +139,28 @@ public:
     }
 
     ~HackRfTx() { shutdown(); }
+
+    // The connected HackRFs' serial numbers. Looked for every few seconds, never while transmitting
+    static std::vector<std::string> devices(bool now = false) {
+        static std::mutex lm;
+        static std::vector<std::string> list;
+        static long long at = 0;
+        std::lock_guard<std::mutex> l(lm);
+#ifdef ENABLE_HACKRF
+        const long long t = nowMs();
+        if (at && ((!now && t - at < 5000) || HackRfShare::get().transmitting())) return list;
+        at = t;
+        if (hackrf_init() != HACKRF_SUCCESS) return list;
+        hackrf_device_list_t* d = hackrf_device_list();
+        if (!d) return list;
+        list.clear();
+        for (int i = 0; i < d->devicecount; i++) if (d->serial_numbers[i]) list.push_back(d->serial_numbers[i]);
+        hackrf_device_list_free(d);
+#else
+        (void)now;
+#endif
+        return list;
+    }
 
     // ---- the caller's thread (the pipeline) ----
     void start(const Settings& s) {
@@ -170,8 +195,9 @@ public:
         if (rate != inRate) { inRate = rate; rs.design(rate, MID_RATE); }
         const double fill = (double)ring.available();
         fillAvg += (fill - fillAvg) * std::min(1.0, n / rate / 2.0);
-        const double trim = 1.0 + std::clamp((TARGET - fillAvg) / TARGET * 0.001, -0.001, 0.001);
+        const double trim = 1.0 + std::clamp((target - fillAvg) / target * 0.001, -0.001, 0.001);
         clean.assign(x, x + n);
+        pushed += (long long)n;
         for (CF& v : clean) {
             const float a = std::abs(v);
             if (!(a <= 1.0f)) { v = std::isfinite(a) ? v / a : CF(0, 0); if (!(a < 1.001f)) clipped++; }
@@ -184,24 +210,29 @@ public:
     State now() const { return state; }
     double seconds() const { const long long t = onAirSince; return t && state != State::Off ? (nowMs() - t) / 1000.0 : 0.0; }
     double bufferMs() { return 1000.0 * ring.available() / MID_RATE; }
+    // collecting samples (at the start, after a gap): nothing goes out until the buffer has bufferMs
+    bool collecting() const { return waiting; }
     long long gaps() const { return underruns; }
-    long long tooLoud() const { return clipped; }
+    // more than 1 sample in 1000 was over full scale (a rare peak of noise doesn't matter)
+    bool tooLoud() const { return clipped * 1000 > pushed; }
     // the die temperature in C, or -1000 when the firmware doesn't report it (stops by itself at TEMP_STOP)
     int temperature() const { return tempC.load(); }
     static constexpr int tempStop() { return TEMP_STOP; }
+    // the amplifier duty-cycle "heat" in seconds (0 when cold); the guard stops at Settings::dutyOnMax
+    double ampHeat() const { return dutyHeat.load(); }
     std::string lastError() { std::lock_guard<std::mutex> l(m); return error; }
     std::string radio() { std::lock_guard<std::mutex> l(m); return name; }
     // once after a transmission ended by itself (an error, the time limit)
     bool endedByItself() { return ended.exchange(false); }
 
 private:
-    static constexpr double MID_RATE = 2000000.0, TARGET = 0.15 * MID_RATE;
+    static constexpr double MID_RATE = 2000000.0;
     static constexpr double HW_RATE = 8000000.0;
     static constexpr int UP = 4;             // HW_RATE / MID_RATE
     static constexpr long long WATCHDOG_MS = 1000;
     static inline int warmRx = 100, warmTx = 0;
     static constexpr int TAIL_BUFFERS = 6;   // silent ones after the end: the signal has left the USB queue then
-    static constexpr int TEMP_STOP = 85;     // die temperature (C) that stops a transmission (firmware API >= 0x0113 only)
+    static constexpr int TEMP_STOP = 85;     // die temperature (C) that stops a transmission (HackRF Pro, or firmware API >= 0x0113)
 
     std::mutex m;
     std::condition_variable cv;
@@ -210,16 +241,20 @@ private:
     bool on = false, quit = false, abort = false;
     std::atomic<State> state {State::Off};
     std::atomic<bool> ended {false};
-    std::atomic<long long> fed {0}, onAirSince {0}, underruns {0}, clipped {0};
-    std::atomic<int> tempC {-1000};   // last die temperature (C), -1000 = not read (old firmware)
-    uint16_t apiVersion = 0;
+    std::atomic<long long> fed {0}, onAirSince {0}, underruns {0}, clipped {0}, pushed {0};
+    std::atomic<int> tempC {-1000};   // last die temperature (C), -1000 = not known
+    std::atomic<double> dutyHeat {0.0};   // amplifier-on-air seconds, minus cooling (duty-cycle guard)
+    std::atomic<bool> dutyTripped {false};   // the guard fired: refuse the amplifier until cooled to half the limit
+    long long dutyAt = 0;             // wall-clock ms of the last dutyHeat update
     std::thread th;
 
     // the caller's side of the buffer
     PolyResampler rs;
     double inRate = 0.0, fillAvg = 0.0;
+    std::atomic<double> target {0.15 * MID_RATE};   // samples the buffer is kept at
+    std::atomic<bool> waiting {true};
     std::vector<CF> clean, mid;
-    RingBuffer<CF> ring {(size_t)MID_RATE};   // a second
+    RingBuffer<CF> ring {(size_t)(2 * MID_RATE)};   // two seconds
 
     static long long nowMs() {
         return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -227,12 +262,12 @@ private:
 
 #ifdef ENABLE_HACKRF
     hackrf_device* dev = nullptr;
+    HackRfBoard info;
     // libhackrf's thread
     std::vector<CF> take;
     CF last {0, 0};
     std::complex<double> rot {1, 0};
     CF err {0, 0};
-    bool filling = true;
     std::atomic<bool> draining {false};
     std::atomic<int> tail {0};
     std::atomic<float> scale {0.0f};
@@ -249,10 +284,10 @@ private:
         take.resize(need);
         size_t got = 0;
         const bool drain = draining;
-        if (filling && (drain || ring.available() >= (size_t)TARGET)) filling = false;
-        if (!filling) {
+        if (waiting && (drain || ring.available() >= (size_t)target)) waiting = false;
+        if (!waiting) {
             got = ring.pop(take.data(), need);
-            if (got < need && !drain) { filling = true; underruns++; }
+            if (got < need && !drain) { waiting = true; underruns++; }
         }
         if (drain && got == 0) tail++;
         if (got == 0 && std::norm(last) < 1e-12f) { std::fill(o, o + 2 * n, (int8_t)0); last = err = CF(0, 0); return; }
@@ -296,13 +331,14 @@ private:
         if (r != HACKRF_SUCCESS) {
             dev = nullptr;
             return r == HACKRF_ERROR_NOT_FOUND ? "no HackRF found on the USB"
-                 : "the HackRF is in use (a receiver here or another program): " + std::string(hackrf_error_name((hackrf_error)r));
+                 : "the HackRF is in use by another program: " + std::string(hackrf_error_name((hackrf_error)r));
         }
         uint8_t board = BOARD_ID_UNDETECTED;
         hackrf_board_id_read(dev, &board);
         uint16_t api = 0;
         hackrf_usb_api_version_read(dev, &api);
-        apiVersion = api;
+        info.board = board; info.api = api;
+        info.prepare(dev);
         { std::lock_guard<std::mutex> l(m); name = hackrf_board_id_name((hackrf_board_id)board); }
         const double bw = std::max(1750000.0, 2.0 * std::fabs(s.loOffsetHz) + 1000000.0);
         bool ok = hackrf_set_sample_rate(dev, HW_RATE) == HACKRF_SUCCESS;
@@ -324,8 +360,32 @@ private:
 
     // One transmission, from the button to the radio closed. Returns an error, "" = ended as asked
     std::string transmit() {
-        Settings s, hw;
+        Settings s;
         { std::lock_guard<std::mutex> l(m); s = want; }
+        // amplifier duty-cycle guard: cool for the idle time since the last transmission, and refuse
+        // to key up with the amplifier while it is still too hot (hysteresis: resume below half the limit)
+        {
+            const long long t = nowMs();
+            if (dutyAt) { const double dt = (t - dutyAt) / 1000.0; if (dt > 0) dutyHeat = std::max(0.0, dutyHeat.load() - dt / std::max(0.1, s.dutyCoolRatio)); }
+            dutyAt = t;
+            if (dutyTripped && dutyHeat <= s.dutyOnMax * 0.5) dutyTripped = false;   // cooled enough: let it key up again
+            if (s.amp && s.dutyGuard && (dutyHeat >= s.dutyOnMax || dutyTripped)) {
+                dutyTripped = true;
+                const int wait = (int)std::ceil((dutyHeat - s.dutyOnMax * 0.5) * std::max(0.1, s.dutyCoolRatio));
+                char b[80]; std::snprintf(b, sizeof(b), "amp duty guard: let it cool, about %d s to go", std::max(1, wait));
+                return b;
+            }
+        }
+        // any HackRF: one that isn't receiving, if there is one
+        if (s.serial.empty())
+            for (const auto& d : devices(true)) if (!HackRfShare::get().receiving(d)) { s.serial = d; break; }
+        struct Claim {
+            std::string serial;
+            bool ok;
+            explicit Claim(const std::string& n) : serial(n), ok(HackRfShare::get().claim(n)) {}
+            ~Claim() { HackRfShare::get().unclaim(serial); }
+        } claim(s.serial);
+        if (!claim.ok) return "the receiver didn't give the HackRF up";
         std::string e = openRadio(s);
         if (!e.empty()) { closeRadio(false); return e; }
 
@@ -359,10 +419,11 @@ private:
         warm(false, warmRx); warm(true, warmTx);
 
         ring.clear();
-        fillAvg = TARGET;
-        filling = true; draining = false; tail = 0;
+        target = std::clamp(s.bufferMs, 50.0, 1200.0) / 1000.0 * MID_RATE;
+        fillAvg = target;
+        waiting = true; draining = false; tail = 0;
         last = err = CF(0, 0); rot = {1, 0};
-        underruns = 0; clipped = 0; tempC = -1000;
+        underruns = 0; clipped = 0; pushed = 0; tempC = -1000;
         streaming = true;
         if (hackrf_start_tx(dev, txCallback, this) != HACKRF_SUCCESS) { closeRadio(true); return "the HackRF didn't start transmitting"; }
         apply();
@@ -387,22 +448,25 @@ private:
             if (hackrf_is_streaming(dev) != HACKRF_TRUE) { e = "the HackRF stopped (USB unplugged?)"; break; }
             if (run && !draining) {
                 if (t - fed > WATCHDOG_MS) { e = "stopped: the pipeline doesn't run"; break; }
-                if (t - onAirSince > s.maxSeconds * 1000.0) { e = "stopped: the time limit"; break; }
-                // the die temperature, where the library and firmware report it (newer libhackrf,
-                // firmware API >= 0x0113): stop before it cooks. HAVE_HACKRF_TEMPERATURE is set by
-                // scripts/hackrf.sh when the vendored library has the call.
-#ifdef HAVE_HACKRF_TEMPERATURE
-                if (apiVersion >= 0x0113 && t - lastTemp > 2000) {
+                if (s.maxSeconds > 0.0 && t - onAirSince > s.maxSeconds * 1000.0) { e = "stopped: the time limit"; break; }
+                // the chip's temperature, where the radio gives it: stop before it cooks
+                if (t - lastTemp > 2000) {
                     lastTemp = t;
-                    int8_t tc = 0;
-                    if (hackrf_read_temperature(dev, &tc) == HACKRF_SUCCESS) {
-                        tempC = tc;
-                        if (tc >= TEMP_STOP) { char b[56]; std::snprintf(b, sizeof(b), "stopped: too hot (%d C) - let it cool down", tc); e = b; break; }
-                    }
+                    const int tc = info.temperature(dev);
+                    tempC = tc;
+                    HackRfShare::get().temperature(tc);
+                    if (tc >= TEMP_STOP) { char b[56]; std::snprintf(b, sizeof(b), "stopped: too hot (%d C) - let it cool down", tc); e = b; break; }
                 }
-#else
-                (void)lastTemp; (void)apiVersion;
-#endif
+                // amplifier duty-cycle "heat": rises while the amp actually transmits, falls otherwise
+                {
+                    const double dt = (t - dutyAt) / 1000.0;
+                    if (dt > 0) {
+                        if (hwAmp == 1) dutyHeat = std::min(s.dutyOnMax * 2.0, dutyHeat.load() + dt);
+                        else            dutyHeat = std::max(0.0, dutyHeat.load() - dt / std::max(0.1, s.dutyCoolRatio));
+                        dutyAt = t;
+                    }
+                    if (s.dutyGuard && hwAmp == 1 && dutyHeat >= s.dutyOnMax) { dutyTripped = true; e = "stopped: amp duty guard - let the amplifier cool down"; break; }
+                }
                 apply();
             } else {
                 if (!draining) { state = State::Ending; drainSince = t; draining = true; }

@@ -16,6 +16,10 @@
 //  the UI never waits for the USB. The samples arrive in libhackrf's own
 //  thread, which must not call the library: rxCallback() only takes
 //  tuneMtx, never held around a USB call.
+//
+//  The radio is given back while it isn't needed: when a transmitter of this
+//  program wants it (HackRfShare.h; received again after the transmission)
+//  and two seconds after stop(), for other programs. start() opens it again.
 // =====================================================================
 
 inline const std::vector<uint32_t> HACKRF_SAMPLE_RATES = {
@@ -30,6 +34,8 @@ inline const std::vector<std::string> HACKRF_SAMPLE_RATES_TXT = {
 #ifdef ENABLE_HACKRF
 #include <hackrf.h>
 #include <deque>
+#include "HackRfShare.h"
+#include "HackRfBoard.h"
 
 class HackRfSource : public IQSource {
 public:
@@ -61,10 +67,15 @@ private:
     hackrf_device* dev = nullptr;
     std::string serial;               // "" = the first one
     RadioFeatures features;           // set by open(), the same as long as the source lives
+    HackRfBoard info;
+    long long nextTemp = 0;
     bool hasM0State = false;          // the firmware counts the gaps in its stream
     uint32_t gapsSeen = 0;
     long long nextGapCheck = 0, nextAttempt = 0;
     bool streaming = false;           // hackrf_start_rx() was called, hackrf_stop_rx() not yet
+    long long idleSince = 0;          // open but not receiving since then
+    bool lent = false;                // a transmitter has the radio
+    HackRfShare::Holder holder;
     // what the radio runs now (-1: not set yet)
     long long hwFreq = -1;
     int hwLna = -1, hwVga = -1, hwAmp = -1, hwBias = -1;
@@ -93,7 +104,7 @@ private:
     std::deque<Tune> tunes;
     std::atomic<long long> samplesRf {100000000};
 
-    static constexpr long long STALL_MS = 3000, RETRY_MS = 3000;
+    static constexpr long long STALL_MS = 3000, RETRY_MS = 3000, IDLE_CLOSE_MS = 2000;
     static constexpr int TUNE_BUFFERS = 2;    // one may be waiting for its callback, one is being filled
 
     static long long nowMs() {
@@ -174,8 +185,10 @@ private:
 
     bool openDevice() {
         if (!initLibrary()) return false;
+        if (!HackRfShare::get().acquire(&holder)) return false;   // transmitting
         const int r = hackrf_open_by_serial(serial.empty() ? nullptr : serial.c_str(), &dev);
-        if (r != HACKRF_SUCCESS) { dev = nullptr; return false; }
+        if (r != HACKRF_SUCCESS) { dev = nullptr; HackRfShare::get().released(&holder); return false; }
+        idleSince = nowMs();
         hwFreq = -1;
         hwLna = hwVga = hwAmp = hwBias = -1;
 
@@ -197,6 +210,9 @@ private:
         uint16_t api = 0;
         hackrf_usb_api_version_read(dev, &api);
         hasM0State = api >= 0x0106;
+        info.board = board; info.api = api;
+        info.prepare(dev);
+        nextTemp = 0;
         std::cerr << "[HackRF] " << hackrf_board_id_name((hackrf_board_id)board) << ", firmware " << fw << ": "
                   << (long long)hwSampleRate << " S/s" << std::endl;
         return true;
@@ -207,6 +223,7 @@ private:
         stopStream();
         hackrf_close(dev);
         dev = nullptr;
+        HackRfShare::get().released(&holder);
     }
 
     void startStream() {
@@ -233,6 +250,7 @@ private:
         if (!streaming) return;
         hackrf_stop_rx(dev);   // returns after the last callback; the amplifier and the bias-T are off then
         streaming = false;
+        idleSince = nowMs();
     }
 
     void applySettings(const Settings& s) {
@@ -258,9 +276,13 @@ private:
         if (vga != hwVga) { hackrf_set_vga_gain(dev, (uint32_t)vga); hwVga = vga; vgaNow = vga; }
 
         if (!streaming) return;   // no antenna power while nothing is received
-        if ((int)s.amp != hwAmp) { hackrf_set_amp_enable(dev, s.amp ? 1 : 0); hwAmp = s.amp; }
+        // Some HackRF firmware (seen on a non-GSG Pro) latches the amplifier / antenna-port (bias-T)
+        // enable one write behind - each control transfer applies the PREVIOUS value, so a single
+        // write leaves the port one toggle out of step. Writing the wanted value twice makes it
+        // take effect at once; on well-behaved firmware the second write is a harmless no-op.
+        if ((int)s.amp != hwAmp) { hackrf_set_amp_enable(dev, s.amp ? 1 : 0); hackrf_set_amp_enable(dev, s.amp ? 1 : 0); hwAmp = s.amp; }
         const bool bias = s.biasT && features.biasT;
-        if ((int)bias != hwBias) { hackrf_set_antenna_enable(dev, bias ? 1 : 0); hwBias = bias; }
+        if ((int)bias != hwBias) { hackrf_set_antenna_enable(dev, bias ? 1 : 0); hackrf_set_antenna_enable(dev, bias ? 1 : 0); hwBias = bias; }
     }
 
     // The gaps in the stream (the computer or the USB was too slow): the firmware counts them, not their length
@@ -277,6 +299,13 @@ private:
 
     void service(const Settings& s, bool run) {
         const long long t = nowMs();
+        if (HackRfShare::get().claimed(serial)) {   // a transmitter needs the radio
+            closeDevice();
+            lent = true;
+            reconnecting = false;
+            return;
+        }
+        if (lent) { lent = false; nextAttempt = 0; }
         if (run && dev && streaming && (hackrf_is_streaming(dev) != HACKRF_TRUE || t - lastDataMs > STALL_MS)) {
             std::cerr << "[HackRF] no data from the radio, reconnecting..." << std::endl;
             reconnecting = true;
@@ -289,14 +318,16 @@ private:
             if (t < nextAttempt) return;
             const bool ok = openDevice();
             nextAttempt = nowMs() + RETRY_MS;
-            if (!ok) return;
+            if (!ok) { reconnecting = !HackRfShare::get().claimed(serial); return; }
         }
+        if (!run && !streaming && t - idleSince > IDLE_CLOSE_MS) { closeDevice(); return; }
         applySettings(s);
         if (run && !streaming) {
             startStream();
             applySettings(s);   // what the start switched off
         } else if (!run && streaming) stopStream();
         if (streaming) checkGaps(t);
+        if (streaming && t >= nextTemp) { nextTemp = t + 2000; HackRfShare::get().temperature(info.temperature(dev)); }
         if (!run || gotSamples) reconnecting = false;
     }
 
@@ -320,7 +351,9 @@ private:
     }
 
 public:
-    HackRfSource() : ringBuffer(8 * 1024 * 1024) {}
+    HackRfSource() : ringBuffer(8 * 1024 * 1024) {
+        holder.wake = [this] { { std::lock_guard<std::mutex> lk(stMtx); dirty = true; } stCv.notify_all(); };
+    }
     ~HackRfSource() { close(); }
 
     static std::vector<SDRDeviceItem> getDeviceList() {
@@ -345,7 +378,7 @@ public:
     bool open(std::string id, uint32_t requestedRate = 0) override {
         close();
         const uint32_t rate = requestedRate == 0 ? 2000000 : std::clamp<uint32_t>(requestedRate, 100000, 20000000);
-        serial = id;
+        serial = holder.serial = id;
         int factor = 1;
         while ((double)rate * factor < 8000000.0) factor *= 2;
         decimator.setFactor(factor);
@@ -353,7 +386,9 @@ public:
         hwSampleRate = (double)rate * factor;
         loOffset = factor >= 4 ? std::llround(hwSampleRate / 4.0) : 0;
         agc.gainDb = agc.startDb;
-        if (!openDevice()) return false;
+        lent = false;
+        HackRfShare::get().add(&holder);
+        if (!openDevice()) { HackRfShare::get().remove(&holder); return false; }
         want = Settings();
         want.freq = samplesRf;
         quit = false;
@@ -368,6 +403,7 @@ public:
         stCv.notify_all();
         if (control.joinable()) control.join();
         closeDevice();
+        HackRfShare::get().remove(&holder);
         reconnecting = false;
     }
 

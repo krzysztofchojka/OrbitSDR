@@ -1,0 +1,12 @@
+{
+  "name": "GNSS L1 full (nav data) -> acquisition",
+  "nodes": [
+    {"id": 1, "type": "gnssl1", "x": 20, "y": 40, "params": {"loc": "54.5189 18.5305 10", "rate": 2600000, "sats": 10, "mask": 5, "tsec": 100000, "level": 0.6}},
+    {"id": 2, "type": "gnssacq", "x": 300, "y": 40, "params": {"intms": 5, "dopmax": 6000, "cn0": 35, "upd": 0.5}},
+    {"id": 3, "type": "text", "x": 580, "y": 40}
+  ],
+  "links": [
+    {"from": 1, "out": 0, "to": 2, "in": 0},
+    {"from": 2, "out": 0, "to": 3, "in": 0}
+  ]
+}

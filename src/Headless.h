@@ -163,6 +163,7 @@ inline int run(const Options& o, Capture* cap, std::string& err) {
         if (!dev->open(id, (uint32_t)(o.rate > 0 ? o.rate : 2048000))) { err = "cannot open " + spec; return 2; }
         if (o.freq > 0) dev->setCenterFrequency((long long)o.freq);
         if (o.gain >= 0) dev->setGain((int)o.gain);
+        for (const auto& b : pipe.nodes) if (b->wantsSteadyGain()) dev->setBurstAgc(true);
         for (const auto& h : o.hw) {
             const size_t eq = h.find('=');
             if (eq == std::string::npos) { err = "--hw wants NAME=VALUE, got " + h; return 2; }
@@ -191,6 +192,7 @@ inline int run(const Options& o, Capture* cap, std::string& err) {
     const auto t0 = clk::now();
     auto lastNote = t0;
     double signal = 0.0;   // seconds of signal processed
+    auto lastData = t0;    // of a radio: without samples the chain goes on by the clock
     std::vector<Complex> raw;
     std::vector<pl::CF> iqf;
     std::vector<float> ref;
@@ -218,9 +220,15 @@ inline int run(const Options& o, Capture* cap, std::string& err) {
         } else if (kind == Device) {
             raw.resize((size_t)std::max(1.0, rate * 0.05));
             const int got = dev->read(raw.data(), (int)raw.size());
-            if (got <= 0) { std::this_thread::sleep_for(std::chrono::milliseconds(3)); continue; }
-            raw.resize((size_t)got);
-            tick = got / rate;
+            const auto now = clk::now();
+            if (got <= 0) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(3));
+                // e.g. a transmitter in the chain has the radio now
+                if (now - lastData < std::chrono::milliseconds(120)) continue;
+                tick = 0.02;
+                lastData += std::chrono::milliseconds(20);
+            } else { tick = got / rate; lastData = now; }
+            raw.resize((size_t)std::max(0, got));
             if (cut) nc.process(raw.data(), raw.size(), chan);
             else { chan.reserve(raw.size()); for (const Complex& c : raw) chan.emplace_back((float)c.real(), (float)c.imag()); }
         } else if (o.fast) tick = 0.05;

@@ -1,0 +1,19 @@
+{
+  "preset": "Relay: receive with one radio, transmit live on another frequency",
+  "description": "What one radio receives goes out live with a HackRF on another frequency, whatever the modulation. Needs a second radio to receive. Nothing is sent until TRANSMIT is pressed",
+  "name": "Relay to another frequency",
+  "nodes": [
+    {"id": 1, "type": "input", "x": 20, "y": 20},
+    {"id": 2, "type": "spectrum", "x": 20, "y": 170},
+    {"id": 3, "type": "agc", "x": 330, "y": 20, "params": {"tc": 5000}},
+    {"id": 4, "type": "gain", "x": 560, "y": 20, "params": {"db": -12}},
+    {"id": 5, "type": "hackrftx", "x": 800, "y": 20, "params": {"f": 434.5, "vga": 0, "amp": 0, "level": -3, "max": 600}},
+    {"id": 6, "type": "comment", "x": 1160, "y": 20, "params": {"text": "# Two radios\n- Channel input: the radio that receives (e.g. an RSP or RTL-SDR); its orange channel is what is relayed\n- HackRF transmitter: Radio and the new Frequency\n- Keep them far enough apart, or the receiver hears its own relay\n# Only when somebody talks\n- Put a Burst gate before the AGC and set Transmits to on demand"}}
+  ],
+  "links": [
+    {"from": 1, "out": 0, "to": 2, "in": 0},
+    {"from": 1, "out": 0, "to": 3, "in": 0},
+    {"from": 3, "out": 0, "to": 4, "in": 0},
+    {"from": 4, "out": 0, "to": 5, "in": 0}
+  ]
+}

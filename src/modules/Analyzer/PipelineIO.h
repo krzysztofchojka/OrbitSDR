@@ -857,6 +857,201 @@ public:
     }
 };
 
+// ---------------------------------------------------------------------
+//  Signal bank: a folder of recordings, played back one at a time
+// ---------------------------------------------------------------------
+// The bank lives next to the other recordings (recordings folder / signal_bank). The WAV file
+// block can drop its captures straight in here, and this block plays them: pick one from the list,
+// switch between them, Delete removes the file. New captures appear within half a second.
+inline std::string bankDir() {
+    std::string dir = hooks().recordDir ? hooks().recordDir() : (hooks().imageDir ? hooks().imageDir() : std::string("."));
+    std::filesystem::path d = std::filesystem::path(dir) / "signal_bank";
+    std::error_code ec; std::filesystem::create_directories(d, ec);
+    return d.string();
+}
+inline bool isRecordingExt(const std::string& ext) {
+    static const std::set<std::string> e = {".wav", ".sigmf-meta", ".cf32", ".cfile", ".fc32", ".raw", ".iq",
+        ".cs16", ".ci16", ".sc16", ".cs8", ".ci8", ".cu8", ".bin", ".f32", ".rf32", ".s16", ".pcm"};
+    return e.count(ext) > 0;
+}
+// the bank's files, newest first (bare names; SigMF shows its -meta, the -data is hidden)
+inline std::vector<std::string> bankFiles() {
+    std::vector<std::pair<std::filesystem::file_time_type, std::string>> v;
+    std::error_code ec;
+    for (const auto& de : std::filesystem::directory_iterator(bankDir(), ec)) {
+        if (!de.is_regular_file(ec)) continue;
+        std::string ext = RecordingReader::lower(de.path().extension().string());
+        if (!isRecordingExt(ext)) continue;
+        v.emplace_back(de.last_write_time(ec), de.path().filename().string());
+    }
+    std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    std::vector<std::string> out;
+    for (auto& p : v) out.push_back(p.second);
+    return out;
+}
+
+class SignalBankBlock : public Block {
+    RecordingReader rd;
+    GenClock clk;
+    std::string openName, msg;
+    bool ok = false, ended = false, playBtn = false, wasRun = false;
+    std::string exporting;   // the signal chosen when "Save as" was pressed
+
+    static std::string strip(std::string s) {   // drop a trailing "(not available)" marker
+        const std::string g = Block::GONE;
+        if (s.size() > g.size() && s.compare(s.size() - g.size(), std::string::npos, g) == 0) s.erase(s.size() - g.size());
+        return s;
+    }
+    std::string selected() const {
+        const Param* p = param("sig");
+        if (!p || (int)p->v < (int)p->fixed.size()) return "";   // the "(choose a signal)" placeholder
+        return strip(p->show());
+    }
+    std::string pathOf(const std::string& name) const {
+        return name.empty() ? std::string() : (std::filesystem::path(bankDir()) / name).string();
+    }
+    // the file(s) of a recording: SigMF is two
+    static bool copyFile(const std::filesystem::path& from, const std::filesystem::path& to, std::string& err) {
+        std::error_code ec;
+        if (std::filesystem::equivalent(from, to, ec)) { err = "that is the same file"; return false; }
+        std::filesystem::copy_file(from, to, std::filesystem::copy_options::overwrite_existing, ec);
+        if (ec) err = ec.message();
+        return !ec;
+    }
+    static bool copyRecording(std::filesystem::path from, std::filesystem::path to, std::string& err) {
+        const std::string ext = RecordingReader::lower(from.extension().string());
+        if (ext != ".sigmf-meta" && ext != ".sigmf-data") {
+            if (to.extension().empty()) to += from.extension();
+            return copyFile(from, to, err);
+        }
+        const std::string te = RecordingReader::lower(to.extension().string());
+        if (te == ".sigmf-meta" || te == ".sigmf-data") to.replace_extension("");
+        from.replace_extension("");
+        for (const char* e : {".sigmf-meta", ".sigmf-data"}) if (!copyFile(from.string() + e, to.string() + e, err)) return false;
+        return true;
+    }
+    // "Save as" and "Add file": the editor put the path the user chose into the hidden parameters
+    void copies() {
+        for (Param& p : params) {
+            if (p.text.empty() || (p.key != "export" && p.key != "import")) continue;
+            const std::string path = p.text;
+            p.text.clear();
+            std::string err;
+            if (p.key == "export") {
+                note2 = exporting.empty() ? "" : copyRecording(pathOf(exporting), path, err) ? "saved " + path : "not saved: " + err;
+                continue;
+            }
+            const std::filesystem::path src(path);
+            std::filesystem::path name = src.filename();
+            if (RecordingReader::lower(name.extension().string()) == ".sigmf-data") name.replace_extension(".sigmf-meta");
+            if (!isRecordingExt(RecordingReader::lower(name.extension().string()))) { note2 = "not a recording: " + name.string(); continue; }
+            // never over a signal that is in the bank already
+            std::error_code ec;
+            const std::filesystem::path first = name;
+            for (int k = 2; std::filesystem::exists(pathOf(name.string()), ec); k++) name = first.stem().string() + " (" + std::to_string(k) + ")" + first.extension().string();
+            note2 = copyRecording(src, pathOf(name.string()), err) ? "added " + name.string() : "not added: " + err;
+        }
+    }
+    std::string note2;
+    void openSelected() {
+        ok = false; ended = false; msg.clear();
+        const std::string name = selected();
+        if (name.empty()) return;
+        ok = rd.open(pathOf(name), choice("fmt"), num("rate"));
+        msg = ok ? "" : rd.err;
+        // "433.9200_MHz_pipeline_iq_...": the WAV file block's names
+        const size_t mhz = name.find("_MHz_");
+        if (ok && rd.freq <= 0 && mhz != std::string::npos) rd.freq = std::max(0.0, std::atof(name.c_str())) * 1e6;
+    }
+public:
+    SignalBankBlock() {
+        type = "sigbank"; title = "Signal bank (record / replay)"; category = "Sources";
+        setOuts({{"I/Q", PT::IQ}, {"real", PT::Real}});
+        Param& sig = addChoice("sig", "Signal", {"(choose a signal)"});
+        sig.dynamic = true; sig.fixed = {"(choose a signal)"};
+        sig.source = []() { return bankFiles(); };
+        std::vector<std::string> fm = {"auto (WAV, SigMF, by extension)"};
+        for (size_t i = 0; i + 1 < rawFmtNames().size(); i++) fm.push_back(rawFmtNames()[i]);
+        addChoice("fmt", "Format", fm);
+        addNum("rate", "Sample rate (raw files)", 2000000, 100, 100e6, 1000, "S/s");
+        addNum("freq", "Frequency (0: from the file)", 0, 0, 100e9, 1000, "Hz");
+        addChoice("speed", "Speed", {"real time", "2 x", "5 x", "10 x", "as fast as possible"});
+        addChoice("loop", "At the end", {"start again", "play once and stop"});
+        addText("export", "Save as", "").hidden = true;
+        addText("import", "Add file", "").hidden = true;
+        for (Param& p : params) {
+            if (p.key == "import") p.browse = []() { return hooks().openFileDialog ? hooks().openFileDialog() : std::string(); };
+            if (p.key == "export") p.browse = [this]() { return hooks().saveCopyDialog ? hooks().saveCopyDialog(exporting) : std::string(); };
+        }
+        addChoice("start", "Play", {"with the Play button", "when a transmitter here keys up", "at once (headless, tests)"});
+    }
+    std::vector<std::string> buttons() const override { return {playBtn ? "Stop" : "Play", "Delete", "Save as", "Add"}; }
+    void onButton(int i) override {
+        if (i == 0) { playBtn = !playBtn; if (playBtn) { rd.rewind(); ended = false; } return; }
+        if (i == 2) { exporting = selected(); if (!exporting.empty()) wantBrowse = "export"; else note2 = "pick a signal first"; return; }
+        if (i == 3) { wantBrowse = "import"; return; }
+        // Delete: remove the selected file from the bank (and SigMF's -data with it)
+        const std::string name = selected();
+        if (name.empty()) return;
+        rd.f.close(); ok = false; openName.clear();
+        std::error_code ec;
+        std::filesystem::path p = pathOf(name);
+        std::filesystem::remove(p, ec);
+        if (RecordingReader::lower(p.extension().string()) == ".sigmf-meta") {
+            std::filesystem::path d = p; d.replace_extension(""); d += ".sigmf-data";
+            std::filesystem::remove(d, ec);
+        }
+        for (auto& pr : params) if (pr.key == "sig") pr.v = 0;   // back to the placeholder
+        playBtn = false; note2.clear(); msg = "deleted " + name;
+        paramVersion++; wantsSave = true;
+    }
+    std::string status() const override {
+        if (!ok) {
+            if (!msg.empty()) return msg;
+            if (!note2.empty()) return note2;
+            return selected().empty() ? "pick a signal (record one with the WAV file block, or drop files in the bank)" : "opening...";
+        }
+        char b[180];
+        std::snprintf(b, sizeof(b), "%s, %.0f S/s, %.2f / %.2f s%s", rd.kind.c_str(), rd.rate,
+                      rd.progress() * rd.seconds(), rd.seconds(), ended ? " (ended)" : (playBtn || choice("start") != 0 ? "" : " (press Play)"));
+        std::string s = b;
+        if (rd.freq > 0) { std::snprintf(b, sizeof(b), "%.4f MHz, ", rd.freq / 1e6); s = b + s; }
+        if (rd.iq() && rd.rate > HackRfTx::MAX_IN_RATE) s += "  ! above 8 MS/s: a HackRF can't transmit it, put a Resample (I/Q) behind it";
+        return note2.empty() ? s : s + "  - " + note2;
+    }
+    void process(const std::vector<const Stream*>&) override {
+        copies();
+        Stream& oi = out[0]; Stream& orl = out[1];
+        oi.clear(); orl.clear(); oi.type = PT::IQ; orl.type = PT::Real;
+        const std::string name = selected();
+        if (name != openName) { openName = name; note2.clear(); openSelected(); oi.newBurst = orl.newBurst = true; }
+        if (!ok) return;
+        const int sm = choice("start");
+        const bool keyOn = key && key->on;
+        const bool run = sm == 0 ? playBtn : sm == 1 ? keyOn : true;
+        Stream& o = rd.iq() ? oi : orl;
+        o.rate = rd.rate;
+        o.freqHz = num("freq") > 0 ? num("freq") : rd.freq;
+        (rd.iq() ? orl : oi).rate = 0;
+        if (run && !wasRun) { rd.rewind(); ended = false; o.newBurst = true; }
+        wasRun = run;
+        // linked to a transmitter: the start of the replay waits until it is on the air (the Morse ID plays first)
+        const bool hold = sm == 1 && key && key->transmitters > 0 && !key->onAir;
+        if (!run || hold || ended) return;
+        static const double speeds[] = {1, 2, 5, 10, 0};
+        const double sp = speeds[std::clamp(choice("speed"), 0, 4)];
+        size_t n = (sp == 0 || fastFiles()) ? (size_t)std::min(1048576.0, std::max(65536.0, rd.rate * 0.1)) : clk.take(tick * sp, rd.rate);
+        while (n > 0) {
+            const size_t got = rd.read(n, oi.iq, orl.re);
+            n -= got;
+            if (got == 0) {
+                if (choice("loop") == 0 && rd.length > 0) { rd.rewind(); o.newBurst = true; if (rd.read(1, oi.iq, orl.re) == 0) break; n = n > 0 ? n - 1 : 0; }
+                else { ended = true; playBtn = false; if (sm == 1 && key) key->on = false; break; }
+            }
+        }
+    }
+};
+
 // Network sources: a thread of their own receives, the pipeline thread takes what came
 class NetSource : public Block {
 protected:

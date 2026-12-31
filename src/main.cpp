@@ -326,6 +326,7 @@ int main(int argc, char** argv) {
     pl::hooks().audioClose = [&](int stream) { audio.removeStream(stream); };
     // the receivers a Channel input can take ("RX2  RTL-SDR  101.700"; the first word is the key)
     pl::hooks().openFileDialog = []() { return openRecordingDialog(); };
+    pl::hooks().saveCopyDialog = [](const std::string& name) { return saveCopyDialog(getDefaultExportPath(), name); };
     pl::hooks().openAudioDialog = []() { return openAudioFileDialog(); };
     // a Tune block (any thread): the request waits for the UI thread (applied in the main loop)
     struct PipeTune { int rx; double freqHz, widthHz; bool doppler; };
@@ -1016,6 +1017,7 @@ int main(int argc, char** argv) {
             if (!quietSourceErrors) showPopup("Error", sourceIdx == 6 ?
                 "Could not open the HackRF.\n\n"
                 "- It can be used by one program at a time: close other tabs or programs that use it.\n"
+                "- Is a pipeline transmitting with it? Stop that first.\n"
                 "- Unplug it and plug it in again.\n"
                 "- Linux: it needs the udev rules (see the readme). Windows: it needs the WinUSB driver (Zadig)."
                 : sourceIdx == 5 ?
@@ -4514,6 +4516,15 @@ int main(int argc, char** argv) {
             drawLED("PLAY", cur->sd.isPlaying, Theme::Accent);
             drawLED("REC", cur->sd.isRecording, sf::Color(255, 50, 50));
             drawLED("HW", isHw, sf::Color(50, 255, 100));
+            // the HackRF's temperature while it receives or transmits (also for a pipeline)
+            if (int tc = 0; HackRfShare::get().temperatureNow(tc)) {
+                const bool hot = tc >= 75;
+                sf::Text ht(font, "HackRF " + std::to_string(tc) + " C" + (hot ? "  HOT" : ""), 20);
+                ht.setScale({0.5f, 0.5f});
+                ht.setPosition({ledX - 20.0f, statusY + 10.0f});
+                ht.setFillColor(hot ? sf::Color(255, 90, 90) : tc >= 60 ? sf::Color(255, 150, 60) : sf::Color(170, 170, 180));
+                window.draw(ht);
+            }
 
             // --- SIGNAL METER ---
             // The spectrum levels are relative to the ADC full scale (dBFS) and change with the

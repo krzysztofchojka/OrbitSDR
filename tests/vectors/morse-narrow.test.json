@@ -1,0 +1,13 @@
+{
+  "name": "Morse decoder in a narrow channel: the noise in it is not a tone",
+  "chain": "chains/morse-narrow.json",
+  "seconds": 60,
+  "expect": [
+    {
+      "block": 7,
+      "contains": "CQ CQ TEST",
+      "not_contains": "E E",
+      "min_matches": 2
+    }
+  ]
+}

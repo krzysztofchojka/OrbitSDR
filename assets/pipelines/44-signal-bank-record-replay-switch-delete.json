@@ -1,0 +1,20 @@
+{
+  "preset": "Signal bank: record, replay, switch, delete",
+  "description": "Records what you receive into a bank of signals and transmits the chosen one with a HackRF. Save as, Add and Delete are on the block. Nothing is sent until TRANSMIT is pressed",
+  "name": "Signal bank",
+  "nodes": [
+    {"id": 1, "type": "input", "x": 20, "y": 20},
+    {"id": 4, "type": "wavsink", "x": 20, "y": 150, "params": {"start": 0, "to": 1}},
+    {"id": 2, "type": "waterfall", "x": 330, "y": 20},
+    {"id": 3, "type": "spectrum", "x": 330, "y": 330},
+    {"id": 5, "type": "sigbank", "x": 820, "y": 20, "params": {"start": 1, "loop": 0}},
+    {"id": 6, "type": "hackrftx", "x": 820, "y": 330, "params": {"f": 434.5, "vga": 0, "amp": 0, "level": -12, "max": 120}},
+    {"id": 7, "type": "comment", "x": 1180, "y": 20, "params": {"text": "# Record\n- Tune the receiver, watch the waterfall\n- Record on the WAV file block, Stop when you have it\n# Replay\n- Pick it in the Signal bank (newest first)\n- Set the frequency in the transmitter, press TRANSMIT; STOP ends it. It repeats until then (At the end: start again)\n# Files\n- Save as: a copy anywhere. Add: a recording into the bank. Delete: removes the file\n- One HackRF is enough: it stops receiving while it transmits, then goes on"}}
+  ],
+  "links": [
+    {"from": 1, "out": 0, "to": 2, "in": 0},
+    {"from": 1, "out": 0, "to": 3, "in": 0},
+    {"from": 1, "out": 0, "to": 4, "in": 0},
+    {"from": 5, "out": 0, "to": 6, "in": 0}
+  ]
+}

@@ -1502,7 +1502,8 @@ class WavSink : public Block {
 public:
     WavSink() { type = "wavsink"; title = "WAV file (record)"; category = "Sinks"; ins = {{"in", PT::Any}};
                 addChoice("start", "Start", {"with the Record button", "at once (headless runs, test vectors)"});
-                addText("path", "File (empty: recordings folder)", ""); }
+                addChoice("to", "Save to", {"recordings folder", "signal bank (for the Signal bank block)"});
+                addText("path", "File (empty: a timestamped name)", ""); }
     bool autoStarted = false;
     ~WavSink() override { stop(); }
     std::vector<std::string> buttons() const override { return {f.is_open() ? "Stop" : "Record"}; }
@@ -1518,7 +1519,16 @@ public:
         if (wantStart) {
             wantStart = false;
             ch = in[0]->type == PT::IQ ? 2 : 1; rate = (uint32_t)std::lround(in[0]->rate);
-            path = text("path").empty() ? outPath(ch == 2 ? "pipeline_iq" : "pipeline_audio", ".wav") : text("path");
+            const std::string prefix = ch == 2 ? "pipeline_iq" : "pipeline_audio";
+            if (!text("path").empty()) path = text("path");
+            else if (choice("to") == 1) {
+                char nm[64]; const std::time_t now = std::time(nullptr);
+                std::strftime(nm, sizeof(nm), "_%Y%m%d_%H%M%S", std::localtime(&now));
+                // the frequency goes into the name: a WAV file has no place for it (read by the Signal bank)
+                char mhz[40] = "";
+                if (in[0]->freqHz > 0) std::snprintf(mhz, sizeof(mhz), "%.4f_MHz_", in[0]->freqHz / 1e6);
+                path = (std::filesystem::path(bankDir()) / (mhz + prefix + nm + ".wav")).string();
+            } else path = outPath(prefix, ".wav");
             f.open(path, std::ios::binary);
             if (!f) { msg = "could not write " + path; return; }
             header();
