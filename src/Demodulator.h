@@ -1,6 +1,7 @@
 #pragma once
 
 #include "DSP.h"
+#include "Decimator.h"
 #include <vector>
 #include <cmath>
 #include <algorithm>
@@ -131,6 +132,24 @@ public:
     int wfmCount = 0;
     double wfmResampleAcc = 0.0;
 
+    // WFM is demodulated at wfmRate (0.8 to 1.6 MS/s), not at the radio's rate: the tuned
+    // band is first shifted to 0 Hz and decimated by halfband filters, then filtered to the
+    // bandwidth. At 20 MS/s the discriminator and the stereo decoder would otherwise run
+    // 20 million times a second (too slow for one core). Not lower: the last halfband filter
+    // would cut into the 260 kHz of a stereo station (measured: 33 dB stereo separation at
+    // 0.8 MS/s and more, 28 dB at 0.5, 15 dB at 0.3).
+    double wfmRate = 0.0;
+    IQDecimator wfmDecim;
+    DecimatingFIR wfmChannel;
+    bool wfmChannelOn = false;
+    std::vector<Complex> wfmMixed;
+
+    static double wfmRateFor(double srIn) {
+        int f = 1;
+        while (srIn / (f * 2) >= 800000.0) f *= 2;
+        return srIn / f;
+    }
+
     Complex nbSum = Complex(0,0);
     int nbCount = 0;
     double nbResampleAcc = 0.0;
@@ -171,8 +190,10 @@ public:
         nbSum = Complex(0,0); nbCount = 0; nbResampleAcc = 0.0;
         agcPeak = 0.0f; agcGain = 1.0f;
         pllPhase = 0.0; wfmPilotLevel = 0.0f;
-        
-        if (sampleRateIn > 0) pllFreq = (19000.0 / sampleRateIn) * 2.0 * PI;
+        wfmDecim.reset();
+        wfmChannel.reset();
+
+        if (wfmRate > 0) pllFreq = (19000.0 / wfmRate) * 2.0 * PI;
 
         notchL.reset(); notchR.reset(); cutoffL.reset(); cutoffR.reset(); audioCutoff.reset();
         for (int i = 0; i < 3; i++) { cwI[i].reset(); cwQ[i].reset(); }
@@ -188,14 +209,115 @@ public:
         updatePLLParams();
     }
 
+    // The stereo pilot PLL runs at wfmRate
     void updatePLLParams() {
-        if (sampleRateIn > 0) {
-            pllFreq = (19000.0 / sampleRateIn) * 2.0 * PI;
-            double scale = 2000000.0 / sampleRateIn;
+        if (sampleRateIn > 0 && wfmRateFor(sampleRateIn) != wfmRate) {
+            wfmRate = wfmRateFor(sampleRateIn);
+            wfmDecim.setFactor((int)std::lround(sampleRateIn / wfmRate));
+            filtersConfigured = false;
+        }
+        if (wfmRate > 0) {
+            pllFreq = (19000.0 / wfmRate) * 2.0 * PI;
+            // the loop was tuned at 2 MS/s: the same bandwidth in Hz at any rate
+            double scale = 2000000.0 / wfmRate;
             pllAlpha = 0.01 * scale;
             pllBeta = 0.0001 * scale * scale;
             if (pllAlpha < 0.00001) pllAlpha = 0.00001;
             if (pllBeta < 0.0000001) pllBeta = 0.0000001;
+        }
+    }
+
+    // WFM: the band to 0 Hz, down to wfmRate, then the discriminator, stereo and de-emphasis there.
+    // The multiplex is scaled as it was at 2 MS/s (radians per sample at 2 MS/s), so the pilot
+    // PLL, the stereo blend and the audio level don't depend on the radio's sample rate.
+    void processWfm(const std::vector<Complex>& rawIQ, Complex ncoStep, bool stereoEnabled, bool tapMpx,
+                    std::vector<float>& audioOut) {
+        const size_t n = rawIQ.size();
+        wfmMixed.resize(n);
+        for (size_t i = 0; i < n; i++) {
+            wfmMixed[i] = rawIQ[i] * currentPhasor;
+            currentPhasor *= ncoStep;
+            if ((i & 0xFFF) == 0) currentPhasor *= 1.0 / std::abs(currentPhasor);
+        }
+        size_t m = 0;
+        const Complex* band = wfmDecim.process(wfmMixed.data(), n, m);
+
+        const double resampleRatio = std::max(1.0, wfmRate / sampleRateOut);
+        const float toRef = (float)(wfmRate / 2000000.0);                 // radians per sample -> as at 2 MS/s
+        const float wfmGain = (float)(0.7 * 2000000.0 / (2.0 * PI * 75000.0));   // 75 kHz deviation
+        const float deemphAlpha = 1.0f - std::exp(-1.0f / (float)(wfmRate * 50e-6));   // 50 us
+        if (!stereoEnabled) { pllFreq = (19000.0 / wfmRate) * 2.0 * PI; pllPhase = 0.0; }
+        const double targetPll = (19000.0 / wfmRate) * 2.0 * PI;
+        const double pllLimit = (1000.0 / wfmRate) * 2.0 * PI;
+        const double pllMin = targetPll - pllLimit, pllMax = targetPll + pllLimit;
+        if (tapMpx) mpxTap.reserve(m);
+        audioOut.reserve((size_t)(m / resampleRatio) * 2 + 20);
+
+        for (size_t i = 0; i < m; i++) {
+            Complex s = band[i];
+            if (wfmChannelOn) { wfmChannel.push(s); s = wfmChannel.compute(); }
+
+            const Complex phaseDiff = s * std::conj(lastSample);
+            lastSample = s;
+            const float rad = (float)std::arg(phaseDiff);
+            if (tapMpx) mpxTap.push_back(rad);   // the RDS decoder runs at wfmRate
+            float mpxSignal = rad * toRef;
+
+            // MUTE very weak FM signals - removes quiet crackle from noise
+            const float rfMag = (float)std::abs(s);
+            if (rfMag < 0.005f) mpxSignal *= (rfMag / 0.005f);
+
+            float left = mpxSignal, right = mpxSignal;
+
+            if (stereoEnabled) {
+                float pilotRef = std::sin(pllPhase);
+                float pilotI = mpxSignal * pilotRef;
+                float pilotQ = mpxSignal * std::cos(pllPhase); // Used to estimate the lock
+
+                pllFreq += pllBeta * pilotI;
+                if (pllFreq < pllMin) pllFreq = pllMin;
+                if (pllFreq > pllMax) pllFreq = pllMax;
+
+                pllPhase += pllFreq + pllAlpha * pilotI;
+                if (pllPhase > 2.0 * PI) pllPhase -= 2.0 * PI;
+                else if (pllPhase < 0.0) pllPhase += 2.0 * PI;
+
+                // Stereo signal quality estimate - stereo blend
+                wfmPilotLevel = 0.999f * wfmPilotLevel + 0.001f * std::abs(pilotQ);
+
+                if (wfmPilotLevel > 0.003f) {
+                    float blend = std::clamp((wfmPilotLevel - 0.003f) * 100.0f, 0.0f, 1.0f);
+                    // the PLL locks 90 degrees after the pilot (sin(pllPhase) = cos(pilot)), so
+                    // sin(2 pllPhase) is the 38 kHz subcarrier inverted: without the minus L and R swap
+                    float carrier38k = -std::sin(2.0 * pllPhase);
+                    float l_minus_r = mpxSignal * carrier38k * 2.0f * blend;
+                    left = mpxSignal + l_minus_r;
+                    right = mpxSignal - l_minus_r;
+                }
+            }
+
+            if (filtersConfigured) {
+                left = notchL.process(left); right = notchR.process(right);
+                left = cutoffL.process(left); right = cutoffR.process(right);
+            }
+
+            deemphStateL += deemphAlpha * (left - deemphStateL);
+            deemphStateR += deemphAlpha * (right - deemphStateR);
+
+            wfmSumL += deemphStateL; wfmSumR += deemphStateR; wfmCount++;
+            wfmResampleAcc += 1.0;
+
+            if (wfmResampleAcc >= resampleRatio) {
+                float finalL = (wfmSumL / (float)wfmCount) * wfmGain;
+                float finalR = (wfmSumR / (float)wfmCount) * wfmGain;
+                wfmDcState = 0.995f * wfmDcState + 0.005f * ((finalL + finalR) * 0.5f);
+                finalL -= wfmDcState; finalR -= wfmDcState;
+                finalL = std::tanh(finalL); finalR = std::tanh(finalR);
+
+                audioOut.push_back(finalL); audioOut.push_back(finalR);
+                wfmSumL = 0.0f; wfmSumR = 0.0f; wfmCount = 0;
+                wfmResampleAcc -= resampleRatio;
+            }
         }
     }
 
@@ -207,7 +329,6 @@ public:
         if (rawIQ.empty()) return audioOut;
         const bool dig = isDigitalMode(mode) && digital;
         const bool tapMpx = mpxTapEnabled && mode == Mode::WFM;
-        if (tapMpx) mpxTap.reserve(rawIQ.size());
 
         if (sampleRateIn != lastSampleRateCheck || bandwidthHz != lastBandwidth || mode != lastMode) {
             updatePLLParams();
@@ -219,17 +340,7 @@ public:
         audioOut.reserve(estimatedOut);
 
         double resampleRatio = sampleRateIn / sampleRateOut;
-        // WFM: the discriminator output is in radians per input sample, so its level depends on
-        // the sample rate. Scale it so the full 75 kHz deviation gives the same audio level at
-        // every sample rate (the factor is 1.5 at 1 MSps, the previous fixed value).
-        const float wfmGain = (float)(0.7 * sampleRateIn / (2.0 * PI * 75000.0));
         if (resampleRatio < 1.0) resampleRatio = 1.0;
-
-        float iqAlpha = 1.0f;
-        if (sampleRateIn > 0) {
-            iqAlpha = 2.0f * (float)PI * (bandwidthHz / 2.0f) / (float)sampleRateIn;
-            if (iqAlpha > 1.0f) iqAlpha = 1.0f;
-        }
 
         float audioAlpha = 0.0f;
         if (sampleRateOut > 0) {
@@ -237,16 +348,15 @@ public:
             if (audioAlpha > 1.0f) audioAlpha = 1.0f;
         }
 
-        // European de-emphasis (50 us)
-        float deemphAlpha = 0.0f;
-        if (sampleRateIn > 0) deemphAlpha = 1.0f - std::exp(-1.0f / (sampleRateIn * 50e-6));
-
         if (!filtersConfigured) {
             if (sampleRateIn > 0) {
-                notchL.configureNotch(19000.0f, (float)sampleRateIn, 1.5f);
-                notchR.configureNotch(19000.0f, (float)sampleRateIn, 1.5f);
-                cutoffL.configureLowPass(15500.0f, (float)sampleRateIn, 0.707f);
-                cutoffR.configureLowPass(15500.0f, (float)sampleRateIn, 0.707f);
+                notchL.configureNotch(19000.0f, (float)wfmRate, 1.5f);
+                notchR.configureNotch(19000.0f, (float)wfmRate, 1.5f);
+                cutoffL.configureLowPass(15500.0f, (float)wfmRate, 0.707f);
+                cutoffR.configureLowPass(15500.0f, (float)wfmRate, 0.707f);
+                // WFM channel: only when the bandwidth is narrower than the decimated band
+                wfmChannelOn = bandwidthHz > 0.0 && bandwidthHz < wfmRate * 0.8;
+                if (wfmChannelOn) wfmChannel.configure((float)(bandwidthHz / 2.0), (float)wfmRate, 47);
 
                 // Parameters for narrow modes
                 float firCutoff = bandwidthHz / 2.0f;
@@ -275,15 +385,10 @@ public:
         double phaseStepAngle = -2.0 * PI * (freqOffset / sampleRateIn);
         Complex ncoStep = std::polar(1.0, phaseStepAngle);
 
-        if (!stereoEnabled) { pllFreq = (19000.0 / sampleRateIn) * 2.0 * PI; pllPhase = 0.0; }
-
         double mag = std::abs(currentPhasor);
         if (mag > 0.0001) currentPhasor /= mag; else currentPhasor = Complex(1.0, 0.0);
 
-        double targetPll = (19000.0 / sampleRateIn) * 2.0 * PI;
-        double pllLimit = (1000.0 / sampleRateIn) * 2.0 * PI;
-        double pllMin = targetPll - pllLimit;
-        double pllMax = targetPll + pllLimit;
+        if (mode == Mode::WFM) { processWfm(rawIQ, ncoStep, stereoEnabled, tapMpx, audioOut); return audioOut; }
 
         Complex sample;
         for (size_t i = 0; i < rawIQ.size(); i++) {
@@ -295,72 +400,8 @@ public:
                 if (m > 0.0001) currentPhasor *= (1.0 / m);
             }
 
-            // --- WFM PATH ---
-            if (mode == Mode::WFM) {
-                iqLpfState += Complex(iqAlpha, 0) * (sample - iqLpfState);
-                Complex processedSample = iqLpfState;
-
-                Complex phaseDiff = processedSample * std::conj(lastSample);
-                lastSample = processedSample;
-                float mpxSignal = std::arg(phaseDiff);
-                if (tapMpx) mpxTap.push_back(mpxSignal);
-                
-                // MUTE very weak FM signals - removes quiet crackle from noise
-                float rfMag = std::abs(processedSample);
-                if (rfMag < 0.005f) mpxSignal *= (rfMag / 0.005f);
-
-                float left = mpxSignal, right = mpxSignal;
-
-                if (stereoEnabled) {
-                    float pilotRef = std::sin(pllPhase);
-                    float pilotI = mpxSignal * pilotRef;
-                    float pilotQ = mpxSignal * std::cos(pllPhase); // Used to estimate the lock
-                    
-                    pllFreq += pllBeta * pilotI;
-                    if (pllFreq < pllMin) pllFreq = pllMin;
-                    if (pllFreq > pllMax) pllFreq = pllMax;
-
-                    pllPhase += pllFreq + pllAlpha * pilotI;
-                    if(pllPhase > 2.0*PI) pllPhase -= 2.0*PI;
-                    else if(pllPhase < 0.0) pllPhase += 2.0*PI;
-
-                    // Stereo signal quality estimate - stereo blend
-                    wfmPilotLevel = 0.999f * wfmPilotLevel + 0.001f * std::abs(pilotQ);
-                    
-                    if (wfmPilotLevel > 0.003f) {
-                        float blend = std::clamp((wfmPilotLevel - 0.003f) * 100.0f, 0.0f, 1.0f);
-                        float carrier38k = std::sin(2.0 * pllPhase);
-                        float l_minus_r = mpxSignal * carrier38k * 2.0f * blend;
-                        left = mpxSignal + l_minus_r;
-                        right = mpxSignal - l_minus_r;
-                    }
-                }
-
-                if (filtersConfigured) {
-                    left = notchL.process(left); right = notchR.process(right);
-                    left = cutoffL.process(left); right = cutoffR.process(right);
-                }
-
-                deemphStateL += deemphAlpha * (left - deemphStateL);
-                deemphStateR += deemphAlpha * (right - deemphStateR);
-
-                wfmSumL += deemphStateL; wfmSumR += deemphStateR; wfmCount++;
-                wfmResampleAcc += 1.0;
-
-                if (wfmResampleAcc >= resampleRatio) {
-                    float finalL = (wfmSumL / (float)wfmCount) * wfmGain;
-                    float finalR = (wfmSumR / (float)wfmCount) * wfmGain;
-                    wfmDcState = 0.995f * wfmDcState + 0.005f * ((finalL + finalR) * 0.5f);
-                    finalL -= wfmDcState; finalR -= wfmDcState;
-                    finalL = std::tanh(finalL); finalR = std::tanh(finalR);
-
-                    audioOut.push_back(finalL); audioOut.push_back(finalR);
-                    wfmSumL = 0.0f; wfmSumR = 0.0f; wfmCount = 0;
-                    wfmResampleAcc -= resampleRatio;
-                }
-            }
             // --- NARROWBAND PATH (AM/NFM/SSB) ---
-            else {
+            {
                 // 1. Anti-alias filtering (boxcar) and reduction to 48 kHz
                 nbSum += sample;
                 nbCount++;

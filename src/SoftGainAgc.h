@@ -23,11 +23,14 @@ public:
 
     void reset() { n = clipped = 0; sum = 0.0; holdoff = 2; winCount = 0; overload = 0.0f; }
 
+    // Another converter: its target level and where its samples clip (not while analyse() runs)
+    void setScale(float targetDbfs, float clipLevel) { target = targetDbfs; clip = clipLevel; }
+
     // interleaved I/Q, full scale 1.0
     void analyse(const float* iq, size_t values, double rate, bool enabled) {
         for (size_t i = 0; i < values; i++) {
             const float v = iq[i];
-            if (v >= CLIP || v <= -CLIP) clipped++;
+            if (v >= clip || v <= -clip) clipped++;
             sum += (double)v * v;
         }
         n += values;
@@ -39,17 +42,17 @@ public:
         if (!enabled) { winCount = 0; return; }
         if (holdoff > 0) { holdoff--; return; }
 
-        float level = rmsDb, clip = clipFrac;
+        float level = rmsDb, clipNow = clipFrac;
         if (burstMode) {   // the quietest window of a second
             if (winCount == 0 || rmsDb < winRms) { winRms = rmsDb; winClip = clipFrac; }
             if (++winCount < BURST_WINDOWS) return;
-            level = winRms; clip = winClip;
+            level = winRms; clipNow = winClip;
         }
         winCount = 0;
 
         int step = 0;
         const float err = level - target;
-        if (clip > 0.0001f) step = -std::max(clip > 0.01f ? 12 : 6, (int)std::min(err, 20.0f));
+        if (clipNow > 0.0001f) step = -std::max(clipNow > 0.01f ? 12 : 6, (int)std::min(err, 20.0f));
         else if (err > DEADBAND_DB) step = -(int)std::min(err, 12.0f);
         else if (err < -DEADBAND_DB) step = (int)std::min(-err * 0.5f, 6.0f);
         const int next = std::clamp(gainDb.load() + step, 0, maxDb);
@@ -59,10 +62,10 @@ public:
     }
 
 private:
-    static constexpr float CLIP = 0.985f;   // 8-bit samples end at 127/128
     static constexpr float DEADBAND_DB = 6.0f;
     static constexpr int BURST_WINDOWS = 20;
-    const float target;
+    float target;
+    float clip = 0.985f;   // 8-bit samples end at 127/128
     size_t n = 0, clipped = 0;
     double sum = 0.0;
     int holdoff = 2, winCount = 0;

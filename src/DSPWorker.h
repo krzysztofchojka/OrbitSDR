@@ -371,11 +371,12 @@ inline void dspWorker(std::atomic<bool>& running, SharedData& shared, AudioSink&
 
         // RDS runs only in WFM mode. Its data belongs to one station, so it is
         // cleared whenever the receiver moves to a different frequency.
-        const bool rdsActive = rdsOn && mode == Mode::WFM && RDSDecoder::rateSupported(sr);
+        // (the multiplex comes at the demodulator's WFM rate, see Demodulator::wfmRate)
+        const bool rdsActive = rdsOn && mode == Mode::WFM && RDSDecoder::rateSupported(demod.wfmRate);
         demod.mpxTapEnabled = rdsActive;
         if (rdsActive) {
             long long tunedHz = centerHz + (long long)((targetFreqPct - 0.5) * sr);
-            rdsDecoder.setSampleRate(sr);
+            rdsDecoder.setSampleRate(demod.wfmRate);
             if (!rdsWasActive || std::llabs(tunedHz - rdsRefFreqHz) > 25000) {
                 rdsDecoder.reset();
                 rdsRefFreqHz = tunedHz;
@@ -419,7 +420,7 @@ inline void dspWorker(std::atomic<bool>& running, SharedData& shared, AudioSink&
 
             if (paceSamples >= 0.0) paceSamples += readCount;
             const bool shown = shared.visible;   // background tabs: no waterfall, spectrum, inspector
-            if (shown) for(int i = 0; i < readCount; i++) {
+            if (shown) for (int i = std::max(0, readCount - FFT_SIZE); i < readCount; i++) {   // only the newest are shown
                 fftBuffer[fftBufferIdx] = iqBuffer[i];
                 fftBufferIdx = (fftBufferIdx + 1) % FFT_SIZE;
             }

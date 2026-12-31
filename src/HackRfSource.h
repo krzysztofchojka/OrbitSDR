@@ -20,15 +20,34 @@
 //  The radio is given back while it isn't needed: when a transmitter of this
 //  program wants it (HackRfShare.h; received again after the transmission)
 //  and two seconds after stop(), for other programs. start() opens it again.
+//
+//  28 and 40 MS/s, HackRF Pro only (USB API 1.09 or newer): its FPGA gets
+//  another bitstream, "half precision" (index 1). It sends every sample of the
+//  converter, which runs at twice the rate asked for, rounded to 4 bits: one
+//  byte per sample, I in the low and Q in the high nibble. Its limits:
+//   - 4 bits: about 26 dB of dynamic range instead of about 50 (a strong
+//     station hides the weak ones, the gain has to be right);
+//   - no filter in the FPGA: only the radio's analog one, at its widest here,
+//     about 28 to 31 MHz. At 40 MS/s the band's edges are weak and signals
+//     from outside fold into them;
+//   - 40 MS/s doesn't work with every firmware. Measured with USB API 1.09:
+//     up to 28 MS/s every sample arrives, above that the FPGA loses some (40:
+//     32 arrive, all frequencies wrong). open() measures it and takes 28 then.
+//     Upstream corrected this bitstream on 2026-11-20 (after 2026.01.3);
+//   - the firmware tunes a quarter of the converter's rate beside the frequency
+//     and lets the FPGA shift it back, which this bitstream can't: tuneHalf();
+//   - the standard bitstream is loaded again when the radio is given back
+//     (after a crash: unplug the radio before other programs use it).
 // =====================================================================
 
+// (new rates at the end: the saved index stays valid)
 inline const std::vector<uint32_t> HACKRF_SAMPLE_RATES = {
     2000000, 4000000, 5000000, 8000000, 10000000, 12500000, 16000000, 20000000,
-    1000000, 500000, 250000, 125000
+    1000000, 500000, 250000, 125000, 28000000, 40000000
 };
 inline const std::vector<std::string> HACKRF_SAMPLE_RATES_TXT = {
     "2.0 MSps", "4.0 MSps", "5.0 MSps", "8.0 MSps", "10.0 MSps", "12.5 MSps", "16.0 MSps", "20.0 MSps",
-    "1.0 MSps", "500 kSps", "250 kSps", "125 kSps"
+    "1.0 MSps", "500 kSps", "250 kSps", "125 kSps", "28.0 MSps (Pro, 4-bit: limited)", "40.0 MSps (Pro, 4-bit: limited)"
 };
 
 #ifdef ENABLE_HACKRF
@@ -81,6 +100,11 @@ private:
     int hwLna = -1, hwVga = -1, hwAmp = -1, hwBias = -1;
     std::thread control;
 
+    // --- half precision (see the top): set by open(), the same while the source is open ---
+    static constexpr uint32_t HALF_RATE = 28000000, HALF_RATE_MAX = 40000000;
+    bool halfPrec = false;
+    bool explicitTune = false;        // control thread: the last tuning was hackrf_set_freq_explicit()
+
     // --- the stream ---
     RingBuffer<Complex> ringBuffer;
     IQDecimator decimator;            // rxCallback only, reset while nothing streams
@@ -90,6 +114,7 @@ private:
     double sampleRate = 2000000.0, hwSampleRate = 8000000.0;
     long long loOffset = 0;           // the radio is tuned this much above the wanted frequency
     unsigned rotation = 0;            // of the shift by a quarter of the sample rate
+    int quarters = 0;                 // half precision: the samples are shifted up by this many quarters of the rate
     double dcI = 0.0, dcQ = 0.0;
     bool dcValid = false;
     std::atomic<bool> deliver {false};        // the app wants the samples
@@ -99,7 +124,8 @@ private:
     std::atomic<int> lnaNow {0}, vgaNow {0};
     std::atomic<long long> lastDataMs {0};
     // Retunes on their way through the USB buffers: after `buffers` more of them, the samples are from `freq`
-    struct Tune { long long freq; int buffers; };
+    // (`quarters`: see the member of that name)
+    struct Tune { long long freq; int buffers; int quarters; };
     std::mutex tuneMtx;
     std::deque<Tune> tunes;
     std::atomic<long long> samplesRf {100000000};
@@ -122,11 +148,12 @@ private:
 
     static int rxCallback(hackrf_transfer* t) {
         HackRfSource* self = (HackRfSource*)t->rx_ctx;
-        if (t->valid_length > 1) self->receive((const int8_t*)t->buffer, (size_t)t->valid_length / 2);
+        if (t->valid_length > 1) self->receive((const int8_t*)t->buffer, (size_t)t->valid_length);
         return 0;
     }
 
-    void receive(const int8_t* in, size_t count) {
+    void receive(const int8_t* in, size_t bytes) {
+        const size_t count = halfPrec ? bytes : bytes / 2;
         lastDataMs = nowMs();
         gotSamples = true;
 
@@ -136,6 +163,7 @@ private:
             for (Tune& t : tunes) t.buffers--;
             while (!tunes.empty() && tunes.front().buffers < 0) {
                 samplesRf = tunes.front().freq;
+                quarters = tunes.front().quarters;
                 tunes.pop_front();
                 retuned = true;
             }
@@ -145,7 +173,14 @@ private:
         if (!deliver) return;
 
         iqBuf.resize(count * 2);
-        for (size_t i = 0; i < count * 2; i++) iqBuf[i] = (float)in[i] * (1.0f / 128.0f);
+        if (halfPrec) {
+            // two 4-bit numbers, -8 ... 7: the same scale as the 8-bit ones (their top 4 bits)
+            for (size_t i = 0; i < count; i++) {
+                const int8_t b = in[i];
+                iqBuf[2 * i] = (float)((int8_t)(b << 4) >> 4) * (1.0f / 8.0f);
+                iqBuf[2 * i + 1] = (float)(b >> 4) * (1.0f / 8.0f);
+            }
+        } else for (size_t i = 0; i < count * 2; i++) iqBuf[i] = (float)in[i] * (1.0f / 128.0f);
         agc.analyse(iqBuf.data(), count * 2, hwSampleRate, agcOn);
 
         cbBuf.resize(count);
@@ -175,6 +210,20 @@ private:
             const double sI = (dcI - fromI) / (double)count, sQ = (dcQ - fromQ) / (double)count;
             for (size_t i = 0; i < count; i++)
                 cbBuf[i] = Complex(iq[2 * i] - (fromI + sI * (double)i), iq[2 * i + 1] - (fromQ + sQ * (double)i));
+            if (quarters & 3) {
+                // half precision, the radio not on the frequency: times j^(quarters * n)
+                const unsigned q = (unsigned)quarters & 3;
+                for (size_t i = 0; i < count; i++) {
+                    const Complex v = cbBuf[i];
+                    switch ((rotation + q * i) & 3) {
+                        case 0:  break;
+                        case 1:  cbBuf[i] = Complex(-v.imag(), v.real()); break;
+                        case 2:  cbBuf[i] = -v; break;
+                        default: cbBuf[i] = Complex(v.imag(), -v.real()); break;
+                    }
+                }
+                rotation = (unsigned)((rotation + q * count) & 3);
+            }
         }
         size_t outCount = 0;
         const Complex* out = decimator.process(cbBuf.data(), count, outCount);
@@ -182,6 +231,26 @@ private:
     }
 
     // ---------------------------- the radio -----------------------------
+
+    // The rates (before the radio is opened, or when it can't do the wanted one)
+    void setRate(uint32_t requestedRate) {
+        const uint32_t rate = requestedRate == 0 ? 2000000 : std::clamp<uint32_t>(requestedRate, 100000, HALF_RATE_MAX);
+        halfPrec = rate > 20000000;
+        if (halfPrec) {
+            decimator.setFactor(1);
+            sampleRate = hwSampleRate = rate > HALF_RATE ? HALF_RATE_MAX : HALF_RATE;
+            loOffset = 0;
+            agc.setScale(-10.0f, 0.87f);   // 4 bits: closer to full scale; they end at 7/8
+            return;
+        }
+        int factor = 1;
+        while ((double)rate * factor < 8000000.0) factor *= 2;
+        decimator.setFactor(factor);
+        sampleRate = rate;
+        hwSampleRate = (double)rate * factor;
+        loOffset = factor >= 4 ? std::llround(hwSampleRate / 4.0) : 0;
+        agc.setScale(-18.0f, 0.985f);
+    }
 
     bool openDevice() {
         if (!initLibrary()) return false;
@@ -191,15 +260,6 @@ private:
         idleSince = nowMs();
         hwFreq = -1;
         hwLna = hwVga = hwAmp = hwBias = -1;
-
-        // the filter comes after the rate, which sets its own (3/4 of the rate)
-        const int f = decimator.getFactor();
-        bool ok = hackrf_set_sample_rate(dev, hwSampleRate) == HACKRF_SUCCESS;
-        if (f > 1) {
-            const double bw = loOffset ? hwSampleRate * 0.875 : sampleRate * 1.25;
-            ok = ok && hackrf_set_baseband_filter_bandwidth(dev, hackrf_compute_baseband_filter_bw((uint32_t)bw)) == HACKRF_SUCCESS;
-        }
-        if (!ok) { closeDevice(); return false; }
 
         uint8_t board = BOARD_ID_UNDETECTED;
         hackrf_board_id_read(dev, &board);
@@ -212,6 +272,34 @@ private:
         hasM0State = api >= 0x0106;
         info.board = board; info.api = api;
         info.prepare(dev);
+
+        const bool bitstreams = board == BOARD_ID_PRALINE && api >= 0x0109;
+        if (halfPrec && !bitstreams) {
+            std::cerr << "[HackRF] 28 and 40 MS/s need a HackRF Pro (USB API 1.09 or newer)" << std::endl;
+            if (control.joinable()) { closeDevice(); return false; }   // another radio than at open()
+            setRate(20000000);
+        }
+        // Before the rate: a bitstream starts with its registers at their defaults. The standard one
+        // also after a crash of a program that left the other one in.
+        if (bitstreams && hackrf_set_fpga_bitstream(dev, halfPrec ? 1 : 0) != HACKRF_SUCCESS) {
+            std::cerr << "[HackRF] the radio didn't load its FPGA bitstream" << std::endl;
+            if (halfPrec) { closeDevice(); return false; }
+        }
+
+        // the filter comes after the rate, which sets its own (3/4 of the rate)
+        const int f = decimator.getFactor();
+        // (half precision: the converter runs at twice the rate asked for)
+        bool ok = hackrf_set_sample_rate(dev, halfPrec ? hwSampleRate / 2 : hwSampleRate) == HACKRF_SUCCESS;
+        if (f > 1) {
+            const double bw = loOffset ? hwSampleRate * 0.875 : sampleRate * 1.25;
+            ok = ok && hackrf_set_baseband_filter_bandwidth(dev, hackrf_compute_baseband_filter_bw((uint32_t)bw)) == HACKRF_SUCCESS;
+        }
+        if (!ok) { closeDevice(); return false; }
+        if (halfPrec && hwSampleRate > HALF_RATE && !control.joinable() && !fullRate()) {
+            std::cerr << "[HackRF] this firmware loses samples at 40 MS/s: 28 MS/s instead" << std::endl;
+            setRate(HALF_RATE);
+            if (hackrf_set_sample_rate(dev, hwSampleRate / 2) != HACKRF_SUCCESS) { closeDevice(); return false; }
+        }
         nextTemp = 0;
         std::cerr << "[HackRF] " << hackrf_board_id_name((hackrf_board_id)board) << ", firmware " << fw << ": "
                   << (long long)hwSampleRate << " S/s" << std::endl;
@@ -221,6 +309,7 @@ private:
     void closeDevice() {
         if (!dev) return;
         stopStream();
+        if (halfPrec) hackrf_set_fpga_bitstream(dev, 0);   // as other programs and the transmitter expect it
         hackrf_close(dev);
         dev = nullptr;
         HackRfShare::get().released(&holder);
@@ -236,6 +325,8 @@ private:
         agc.reset();
         dcValid = false;
         rotation = 0;
+        quarters = 0;
+        if (halfPrec) hwFreq = -1;   // the firmware chooses its offset when it starts: tuned again then
         gotSamples = false;
         gapsSeen = 0;
         lastDataMs = nextGapCheck = nowMs();
@@ -246,8 +337,32 @@ private:
             std::cerr << "[HackRF] the radio didn't start receiving" << std::endl;   // service() opens it again
     }
 
+    // Do all samples arrive? A short reception, only for open(). Counted from the second callback on:
+    // the first one's time is when the stream began.
+    struct RateTest {
+        std::atomic<long long> bytes {0};
+        std::atomic<long long> firstUs {0}, lastUs {0};
+        static int callback(hackrf_transfer* t) {
+            RateTest* r = (RateTest*)t->rx_ctx;
+            const long long us = std::chrono::duration_cast<std::chrono::microseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()).count();
+            if (r->firstUs == 0) r->firstUs = us;
+            else { r->bytes += t->valid_length; r->lastUs = us; }
+            return 0;
+        }
+    };
+    bool fullRate() {
+        RateTest r;
+        if (hackrf_start_rx(dev, RateTest::callback, &r) != HACKRF_SUCCESS) return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        hackrf_stop_rx(dev);   // returns after the last callback
+        const double sec = (double)(r.lastUs - r.firstUs) * 1e-6;
+        return sec > 0.2 && (double)r.bytes / sec > hwSampleRate * 0.93;   // (32 of 40 is 0.8)
+    }
+
     void stopStream() {
         if (!streaming) return;
+        if (explicitTune) leaveExplicit(hwFreq);
         hackrf_stop_rx(dev);   // returns after the last callback; the amplifier and the bias-T are off then
         streaming = false;
         idleSince = nowMs();
@@ -258,9 +373,10 @@ private:
         const long long hz = std::max(0LL, std::llround((double)s.freq / (1.0 + s.ppm * 1e-6)) + loOffset);
         if (hz != hwFreq) {
             hwFreq = hz;   // a refused frequency is not sent again and again
-            if (hackrf_set_freq(dev, (uint64_t)hz) == HACKRF_SUCCESS) {
+            int q = 0;
+            if (halfPrec && streaming ? tuneHalf(hz, q) : hackrf_set_freq(dev, (uint64_t)hz) == HACKRF_SUCCESS) {
                 std::lock_guard<std::mutex> l(tuneMtx);
-                if (streaming) tunes.push_back({s.freq, TUNE_BUFFERS});
+                if (streaming) tunes.push_back({s.freq, TUNE_BUFFERS, q});
                 else { tunes.clear(); samplesRf = s.freq; }
             } else std::cerr << "[HackRF] the radio refused " << s.freq << " Hz" << std::endl;
         }
@@ -283,6 +399,59 @@ private:
         if ((int)s.amp != hwAmp) { hackrf_set_amp_enable(dev, s.amp ? 1 : 0); hackrf_set_amp_enable(dev, s.amp ? 1 : 0); hwAmp = s.amp; }
         const bool bias = s.biasT && features.biasT;
         if ((int)bias != hwBias) { hackrf_set_antenna_enable(dev, bias ? 1 : 0); hackrf_set_antenna_enable(dev, bias ? 1 : 0); hwBias = bias; }
+    }
+
+    // The firmware ignores a frequency it was asked for last, also when the radio was tuned
+    // explicitly in between: ask for another one first.
+    void leaveExplicit(long long hz) {
+        hackrf_set_freq(dev, (uint64_t)(std::max(0LL, hz) + 1000000));
+        explicitTune = false;
+    }
+
+    // Half precision, while receiving: the radio on `hz`. `q` is 0, or if that isn't possible the
+    // shift the samples need, in quarters of the rate (the radio is q quarters above `hz`).
+    bool tuneHalf(long long hz, int& q) {
+        q = 0;
+        if (hz < 2150000000LL) {
+            // Mixer and transceiver by hand: the firmware adds no offset then. The mixer in steps of
+            // 5 MHz (it rounds to 625 kHz, and the firmware doesn't correct that for a tuning by hand),
+            // the transceiver takes the rest (2320 to 2325 MHz).
+            const long long lo = (hz + 2320000000LL + 4999999) / 5000000 * 5000000;
+            if (hackrf_set_freq_explicit(dev, (uint64_t)(lo - hz), (uint64_t)lo, RF_PATH_FILTER_LOW_PASS) != HACKRF_SUCCESS) return false;
+            explicitTune = true;
+            widestFilter();
+            return true;
+        }
+        if (explicitTune) leaveExplicit(hz);
+        // Above, the firmware tunes a quarter of the rate up, down or not at all, depending on the
+        // frequency; it leaves what it did in the FPGA's register 1 (bit 1: shift, bit 2: up).
+        const long long quarter = (long long)hwSampleRate / 4;
+        long long at = hz;
+        for (const long long asked : {hz - quarter, hz + quarter, hz}) {
+            uint8_t v = 0;
+            if (hackrf_set_freq(dev, (uint64_t)asked) != HACKRF_SUCCESS) { if (asked == hz) return false; else continue; }
+            if (hackrf_fpga_read_register(dev, 1, &v) != HACKRF_SUCCESS) {
+                std::cerr << "[HackRF] can't read the FPGA's shift" << std::endl;
+                return false;
+            }
+            at = !(v & 2) ? asked : (v & 4) ? asked + quarter : asked - quarter;
+            if (at == hz) break;
+        }
+        q = (int)((at - hz) / quarter);
+        widestFilter();
+        return true;
+    }
+
+    // The MAX2831's receive filter at its widest (registers 8 and 7): the firmware sets it for the
+    // rate asked for, half of the real one. After every tuning, which sets it again.
+    void widestFilter() {
+        const struct { uint8_t reg; uint16_t mask, value; } set[] = { {8, 0x0003, 0x0003}, {7, 0x0007, 0x0004} };
+        for (const auto& s : set) {
+            uint16_t v = 0;
+            if (hackrf_max2831_read(dev, s.reg, &v) != HACKRF_SUCCESS) return;
+            const uint16_t w = (uint16_t)((v & ~s.mask) | s.value);
+            if (w != v) hackrf_max2831_write(dev, s.reg, w);
+        }
     }
 
     // The gaps in the stream (the computer or the USB was too slow): the firmware counts them, not their length
@@ -377,14 +546,8 @@ public:
 
     bool open(std::string id, uint32_t requestedRate = 0) override {
         close();
-        const uint32_t rate = requestedRate == 0 ? 2000000 : std::clamp<uint32_t>(requestedRate, 100000, 20000000);
         serial = holder.serial = id;
-        int factor = 1;
-        while ((double)rate * factor < 8000000.0) factor *= 2;
-        decimator.setFactor(factor);
-        sampleRate = rate;
-        hwSampleRate = (double)rate * factor;
-        loOffset = factor >= 4 ? std::llround(hwSampleRate / 4.0) : 0;
+        setRate(requestedRate);
         agc.gainDb = agc.startDb;
         lent = false;
         HackRfShare::get().add(&holder);

@@ -991,6 +991,16 @@ int main(int argc, char** argv) {
             ddRate->setSelection(rateIdx);
             success = hackrf->open(deviceID, targetRate);
             newSource = hackrf;
+            if (success && targetRate > 20000000 && hackrf->getSampleRate() < targetRate) {
+                // the radio or its firmware can't do it (see HackRfSource.h): show the rate it runs at
+                const uint32_t now = (uint32_t)hackrf->getSampleRate();
+                for (size_t i = 0; i < HACKRF_SAMPLE_RATES.size(); i++)
+                    if (HACKRF_SAMPLE_RATES[i] == now) ddRate->setSelection((int)i);
+                if (!quietSourceErrors) showPopup("HackRF", now > 20000000 ?
+                    "This HackRF Pro's firmware loses samples at 40 MSps.\nIt runs at 28 MSps instead.\n\n"
+                    "A newer firmware may correct it."
+                    : "28 and 40 MSps need a HackRF Pro.\nIt runs at 20 MSps instead.");
+            }
 
             if (cur->centerFreq < 100000) cur->centerFreq = 97800000;   // the HackRF Pro receives from 100 kHz
             freqVFO.setFrequency(cur->centerFreq);
