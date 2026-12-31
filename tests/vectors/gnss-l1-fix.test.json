@@ -1,0 +1,14 @@
+{
+  "name": "GNSS L1 full signal (nav data): its satellites are acquirable",
+  "chain": "chains/gnss-l1-fix.json",
+  "seconds": 20,
+  "comment": "The generator emits a real 50 bps navigation message; the C/A must still acquire. (The position-fix correctness of the nav data is proven separately, offline, by decoding the subframes and least-squares solving the target.)",
+  "expect": [
+    {"block": 3, "contains": "GNSS 7 satellites in view", "min_matches": 3},
+    {"block": 3, "contains": "PRN01", "min_matches": 3},
+    {"block": 3, "contains": "PRN24", "min_matches": 3},
+    {"block": 3, "contains": "PRN20", "min_matches": 3},
+    {"block": 3, "not_contains": "PRN02"},
+    {"block": 3, "not_contains": "PRN08"}
+  ]
+}

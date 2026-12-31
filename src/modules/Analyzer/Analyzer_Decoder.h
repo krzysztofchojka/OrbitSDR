@@ -61,6 +61,7 @@ private:
     double lastRate = 0.0;
     double tunerBw = 0.0;
     std::atomic<bool> audioInput {false};
+    std::atomic<bool> steady {false};           // a pipeline decodes Morse: the AGC keeps its gain
 
     // ---- analysis thread ----
     an::Analyzer cls;                        // its classification state (earlier bursts)
@@ -283,12 +284,14 @@ public:
     void setAudioInput(bool a) override { audioInput = a; }
     void setTunerBandwidth(double hz) override { std::lock_guard<std::mutex> l(mtx); tunerBw = hz; }
     ChannelSet* channelSet() override { return &channels; }
+    bool wantsBurstAgc() const override { return steady; }   // (the DSP thread asks for every block: no locks)
 
     void processIQ(const std::vector<std::complex<double>>& iq, double sampleRate, double tunedOffset) override {
         if (!enabled || iq.empty() || sampleRate <= 0.0 || audioInput) return;
         // nobody looking (panel hidden, no pipeline takes this receiver): nothing to do
         const bool look = nowMs() - shownMs.load() < 1000;
         const bool feed = pl::Hub::get().wants(rxId);
+        steady = feed && pl::Hub::get().steadyGain(rxId);
         if (!look && !feed) return;
         std::lock_guard<std::mutex> l(mtx);
         const auto rc = channels.update(centerHz, sampleRate, tunedOffset, tunerBw);
@@ -334,7 +337,8 @@ public:
         }
         const double tagHz = whole ? (double)centerHz + wholeShift : (double)chanHz;
         if (look) core.push(tmp.data(), tmp.size());   // captures go to the analysis thread
-        if (feed) pl::Hub::get().publish(rxId, tmp.data(), tmp.size(), outRate(w, sampleRate), inputInfo, tagHz > 1000000 ? tagHz : 0.0);
+        if (feed) pl::Hub::get().publish(rxId, tmp.data(), tmp.size(), outRate(w, sampleRate),
+                                              (rc[0].ch.followVfo ? "follows tuner, " : "") + inputInfo, tagHz > 1000000 ? tagHz : 0.0);
     }
 
     bool handleEvent(const sf::Event& ev, const sf::RenderWindow& win) override {

@@ -1,0 +1,17 @@
+{
+  "preset": "GNSS monitor: watch the L1 band (spectrum + waterfall)",
+  "description": "Receive 1575.42 MHz on a second SDR and watch the band live while jamming or spoofing: the noise floor, the waterfall and the power in the band. For the jamming-vs-spoofing demo next to the transmit preset.",
+  "name": "GNSS monitor L1",
+  "nodes": [
+    {"id": 1, "type": "input", "x": 20, "y": 40},
+    {"id": 2, "type": "spectrum", "x": 360, "y": 40},
+    {"id": 3, "type": "waterfall", "x": 360, "y": 300},
+    {"id": 4, "type": "probe", "x": 360, "y": 560, "params": {"m": 3, "avg": 0.5}},
+    {"id": 5, "type": "comment", "x": 20, "y": 300, "params": {"text": "Tune the receiver (RX tab) to 1575.42 MHz, ~2.6 MS/s. Watch the noise floor and waterfall: a jammer raises the whole band, a spoofer adds a GPS-like hump around the centre. Use a SECOND SDR for this, not the HackRF that transmits. A real fix/C-N0 reading comes from a u-blox or a phone, not from here.", "w": 300}}
+  ],
+  "links": [
+    {"from": 1, "out": 0, "to": 2, "in": 0},
+    {"from": 1, "out": 0, "to": 3, "in": 0},
+    {"from": 1, "out": 0, "to": 4, "in": 0}
+  ]
+}

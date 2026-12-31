@@ -56,6 +56,8 @@ SDR_LIB="$(pwd)/deps/sdrplay/lib/windows"
 . scripts/tetracodec.sh
 # --- libmirisdr-6 (SDRplay RSPs and clones without the SDRplay API): vendored in deps/libmirisdr-6, compiled once into .cache/ ---
 . scripts/mirisdr.sh
+# --- libhackrf (HackRF One / Pro): vendored in deps/hackrf, compiled once into .cache/ ---
+. scripts/hackrf.sh
 
 # 4. Compilation
 echo "------------------------------------------"
@@ -73,6 +75,7 @@ g++ -std=c++17 -O3 \
     $TETRA_FLAGS \
     $TETRACODEC_FLAGS \
     $MIRISDR_FLAGS \
+    $HACKRF_FLAGS \
     -I"$SFML_PATH/include" \
     -I"$SDR_INC" \
     "$SRC_DIR/main.cpp" \
@@ -83,6 +86,7 @@ g++ -std=c++17 -O3 \
     $TETRA_LIB \
     $TETRACODEC_LIB \
     $MIRISDR_LIB \
+    $HACKRF_LIB \
     -o "$OUT_FILE" \
     -L"$SFML_PATH/lib" \
     -lcomdlg32 -lole32 -lws2_32 -lwininet \

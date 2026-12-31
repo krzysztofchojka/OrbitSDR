@@ -1,0 +1,12 @@
+{
+  "name": "Morse decoder finds a tone far from its Tone, the first letter too",
+  "chain": "chains/morse-anywhere.json",
+  "seconds": 60,
+  "expect": [
+    {
+      "block": 7,
+      "contains": "TEST DE ORBIT QRV?",
+      "min_matches": 2
+    }
+  ]
+}

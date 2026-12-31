@@ -1,0 +1,17 @@
+{
+  "name": "FM stereo + RDS encoder: name and RadioText read back",
+  "chain": "chains/wfm-stereo-rds-tx.json",
+  "seconds": 12,
+  "expect": [
+    {
+      "block": 41,
+      "contains": "PS: ORBITSDR",
+      "min_matches": 1
+    },
+    {
+      "block": 41,
+      "contains": "RT: Zazolc gesla jazn - test 1",
+      "min_matches": 1
+    }
+  ]
+}

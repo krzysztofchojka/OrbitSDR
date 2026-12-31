@@ -24,6 +24,10 @@
 #include <chrono>
 #include <cstring>
 #include "../../DSP.h"
+#include "../../miniaudio.h"          // Audio in: the microphone, WAV / MP3 / FLAC files (PipelineTx.h)
+#include "../../HackRfTx.h"           // HackRF transmitter
+#include "../CW/CwCore.h"             // Morse decoder
+#include "../Core/NarrowChannel.h"
 #include "../../PlatformUtils.h"     // getExecutableDir (where the preset files are)
 #include "../../NativeDialogs.h"      // openWithDefaultApp (the Script block's "Edit code")
 #include "../../../deps/lua/lua.h"    // the Script block (PipelineScript.h); Lua itself: LuaImpl.h
@@ -115,7 +119,9 @@ struct EditorHooks {
     std::function<void(int stream)> audioClose;
     // the receivers a Channel input can take: "RX1  RTL-SDR  101.700" ... (the first word is the key)
     std::function<std::vector<std::string>()> receivers;
+    std::function<std::string()> openAudioDialog;                                     // Audio in: WAV / MP3 / FLAC
     std::function<std::string()> openFileDialog;                                      // File source: a recording ("" = cancelled)
+    std::function<std::string(const std::string& name)> saveCopyDialog;               // Signal bank "Save as": where a copy goes
     // Tune block: put receiver `rx`'s Analyzer channel on freqHz, widthHz wide (retuning the
     // radio when it is outside the band); doppler: the map's satellite tracking moves that
     // channel from now on. Any thread (main.cpp applies it on the UI thread); returns a status
@@ -139,6 +145,7 @@ struct Param {
     std::vector<std::string> fixed;
     bool keyFirstWord = false;      // the same entry when the first word matches ("RX1  ..." stays RX1)
     bool hidden = false;            // saved, but not listed on the block (a Script's code: edited outside)
+    std::function<std::string()> browse;   // a file's path: a click opens this dialog ("" = cancelled), right-click: typed by hand
     bool multiline = false;         // a text of several lines (Shift+Enter: a new line)
     // shown only while the choice parameter `showKey` has one of the values in showWhen
     std::string showKey;
@@ -212,6 +219,13 @@ struct Draw {
     }
 };
 
+// The key of a chain's transmitters (PipelineTx.h). Used with the pipeline's mtx held; never saved
+struct TxKey {
+    bool on = false;          // pressed: the sound sources and the transmitters run
+    int transmitters = 0;     // how many the chain has
+    bool onAir = false;       // a transmitter is ready for samples
+};
+
 // ---------------------------------------------------------------------
 //  Block base
 // ---------------------------------------------------------------------
@@ -224,10 +238,13 @@ public:
     std::vector<Port> ins, outs;
     std::vector<Stream> out;
     AudioRing* audio = nullptr;
+    TxKey* key = nullptr;          // the chain's (set by the pipeline)
+    bool isTransmitter = false;
     bool removable = true;
     int paramVersion = 0;          // bumped by the editor on every change
     double tick = 0.0;             // seconds this process() call stands for (generators)
     std::string warning;           // set by the pipeline: an input of the wrong kind (shown red)
+    std::string wantBrowse;        // set by the block: the editor opens this parameter's `browse` dialog (never with mtx held)
     bool wantsSave = false;        // the block changed a parameter itself (a Script's code edited outside): the editor saves
     int maxIns = 0;                // > 1: a free input appears for every wire connected (up to this many)
     bool isDelay = false;          // a Delay: a feedback loop may pass through it (see Pipeline::runLoop)
@@ -271,6 +288,8 @@ public:
     virtual void paramsLoaded() {}
     virtual void process(const std::vector<const Stream*>& in) = 0;
     virtual std::string status() const { return ""; }
+    // the radio's AGC should keep its gain during a transmission (keying, bursts)
+    virtual bool wantsSteadyGain() const { return false; }
     virtual std::vector<std::string> buttons() const { return {}; }
     virtual void onButton(int /*i*/) {}
     virtual sf::Vector2f viewSize() const { return {0.0f, 0.0f}; }
@@ -600,14 +619,15 @@ public:
 
 class GainBlock : public Block {
 public:
-    GainBlock() { type = "gain"; title = "Gain"; category = "Real"; ins = {{"in", PT::Real}}; setOuts({{"out", PT::Real}});
-                  addNum("db", "Gain", 0, -80, 80, 1, "dB"); }
+    GainBlock() { type = "gain"; title = "Gain (dB)"; category = "Math"; ins = {{"in", PT::Any}}; setOuts({{"out", PT::Any}});
+                  addNum("db", "Gain", 0, -200, 80, 1, "dB"); }
     void process(const std::vector<const Stream*>& in) override {
         Stream& o = out[0];
-        passOn(in[0], o, PT::Real, in[0] ? in[0]->rate : 0);
+        passOn(in[0], o, in[0] ? in[0]->type : PT::Real, in[0] ? in[0]->rate : 0);
         if (!in[0]) return;
-        const float g = (float)std::pow(10.0, num("db") / 20.0);
-        for (float v : in[0]->re) o.re.push_back(v * g);
+        const float g = num("db") <= -200.0 ? 0.0f : (float)std::pow(10.0, num("db") / 20.0);   // -200 dB = off
+        if (in[0]->type == PT::IQ) for (CF v : in[0]->iq) o.iq.push_back(v * g);
+        else for (float v : in[0]->re) o.re.push_back(v * g);
     }
 };
 
@@ -1367,6 +1387,7 @@ public:
 // (inside namespace pl)
 #include "PipelineBlocks.h"   // the decoder building blocks (AGC, RRC, Costas, Viterbi, RS, ...)
 
+inline std::string bankDir();   // the signal-bank folder (defined in PipelineIO.h); the WAV sink can write captures there
 #include "PipelineLib.h"      // the general library (sources, math, filters, modulators, displays, sinks)
 
 #include "PipelineControl.h"  // convolution of two signals; control: G(s), PID, closed loop, step metrics
@@ -1382,6 +1403,8 @@ public:
 #include "PipelinePlugin.h"    // Plugin (native): a block in a .dll / .so (src/sdk/orbitsdr_plugin.h)
 #include "PipelineFec.h"       // general FEC: Viterbi (any K / rate / puncturing), RS (any n, k), BCH, Golay, interleaver, BER
 #include "PipelineDsp2.h"      // Resample I/Q, Channel (xlating FIR), FLL band-edge, equalizer, GFSK demodulator
+#include "PipelineTx.h"        // transmitting: audio in, voice modulator, HackRF
+#include "PipelineGnss.h"      // GNSS L1 C/A signal generator (lab: GNSS resilience, shielded chamber)
 #include "PipelineNotes.h"     // Comment: a note on the canvas (how a chain is used)
 
 // ---------------------------------------------------------------------
@@ -1393,9 +1416,9 @@ inline const std::vector<BlockInfo>& blockList() {
         // signal sources
         {"rxin", "Channel input (another receiver)", "Sources"},
         {"srciq", "Signal source (I/Q)", "Sources"}, {"srcreal", "Signal source (real)", "Sources"},
-        {"noiseiq", "Noise source (I/Q)", "Sources"}, {"noisereal", "Noise source (real)", "Sources"},
+        {"noiseiq", "Noise source (I/Q)", "Sources"}, {"chirpjam", "Chirp / sweep jammer (I/Q)", "Sources"}, {"gnsssim", "GNSS L1 C/A generator (I/Q)", "Sources"}, {"gnssl1", "GNSS L1 C/A full signal (nav data, fix)", "Sources"}, {"noisereal", "Noise source (real)", "Sources"},
         {"bitsrc", "Bit source (random / PRBS)", "Sources"}, {"patsrc", "Pattern source", "Sources"}, {"msgsrc", "Message source", "Sources"},
-        {"filesrc", "File source (I/Q / audio)", "Sources"}, {"udpsrc", "UDP receive", "Sources"}, {"tcpsrc", "TCP client (receive)", "Sources"},
+        {"filesrc", "File source (I/Q / audio)", "Sources"}, {"sigbank", "Signal bank (record / replay)", "Sources"}, {"audioin", "Audio in (microphone / file)", "Sources"}, {"udpsrc", "UDP receive", "Sources"}, {"tcpsrc", "TCP client (receive)", "Sources"},
         {"zmqsub", "ZeroMQ SUB (receive)", "Sources"}, {"tune", "Tune (the decoder's frequency, Doppler)", "Sources"},
         // arithmetic and types
         {"add", "Add  (a + b)", "Math"}, {"sub", "Subtract  (a - b)", "Math"}, {"mul", "Multiply  (a x b)", "Math"},
@@ -1417,7 +1440,7 @@ inline const std::vector<BlockInfo>& blockList() {
         // demodulators
         {"fm", "FM demodulator", "Demodulate"}, {"am", "AM demodulator", "Demodulate"}, {"ssb", "SSB / real part", "Demodulate"},
         {"phase", "Phase demodulator", "Demodulate"}, {"fsktones", "FSK tone detector", "Demodulate"}, {"matrix", "Stereo matrix", "Demodulate"},
-        {"lora", "LoRa receiver", "Demodulate"}, {"gfsk", "GFSK / GMSK demodulator", "Demodulate"},
+        {"lora", "LoRa receiver", "Demodulate"}, {"gfsk", "GFSK / GMSK demodulator", "Demodulate"}, {"morserx", "Morse decoder (CW to text)", "Demodulate"},
         // synchronisation and decisions
         {"symsync", "Symbol sync (real)", "Sync"}, {"clockiq", "Clock recovery (I/Q)", "Sync"}, {"decide", "Slicer (decision)", "Sync"},
         {"threshold", "Threshold (with hysteresis)", "Sync"}, {"slicer", "Clock recovery + slicer", "Sync"}, {"costas", "Costas loop", "Sync"},
@@ -1425,7 +1448,7 @@ inline const std::vector<BlockInfo>& blockList() {
         {"fll", "FLL band-edge (coarse carrier)", "Sync"}, {"equalizer", "Equalizer (CMA / LMS)", "Sync"},
         // the transmitter's side
         {"levels", "Bits to levels (NRZ, 4-level ...)", "Modulate"}, {"psk", "Bits to PSK / QAM symbols", "Modulate"},
-        {"fmmod", "FM modulator", "Modulate"}, {"ammod", "AM modulator", "Modulate"},
+        {"fmmod", "FM modulator", "Modulate"}, {"ammod", "AM modulator", "Modulate"}, {"mpx", "FM stereo + RDS encoder (MPX)", "Modulate"}, {"voicemod", "Voice modulator (FM, AM, SSB)", "Modulate"}, {"morsetx", "Morse keyer (text to CW)", "Modulate"},
         {"convenc", "Convolutional encoder (K=7, 1/2)", "Modulate"}, {"hdlcframer", "HDLC framer", "Modulate"},
         {"loramod", "LoRa modulator", "Modulate"}, {"convenc2", "Convolutional encoder (any K, rate, puncturing)", "Modulate"},
         // bits
@@ -1440,7 +1463,7 @@ inline const std::vector<BlockInfo>& blockList() {
         {"crc", "CRC check / append", "Frames"}, {"slice", "Bytes of a frame (from, count)", "Frames"}, {"xorbytes", "XOR bytes with a key", "Frames"}, {"rs", "Reed-Solomon (255,223)", "Frames"},
         {"rs2", "Reed-Solomon (any n, k; encode / decode)", "Frames"},
         {"ccsds", "CCSDS packets (from VCDU)", "Frames"}, {"msumr", "Meteor MSU-MR image", "Frames"},
-        {"lenpkt", "Packets by a length field", "Frames"}, {"fields", "Telemetry fields (decode a frame)", "Frames"},
+        {"lenpkt", "Packets by a length field", "Frames"}, {"pktbuild", "Packet builder (preamble, sync, length)", "Frames"}, {"fields", "Telemetry fields (decode a frame)", "Frames"},
         // pictures
         {"raster", "Raster lines", "Image"}, {"linesync", "Line sync (pattern) -> lines", "Image"},
         {"framelines", "Frame -> image line (N-bit samples)", "Image"},
@@ -1452,7 +1475,7 @@ inline const std::vector<BlockInfo>& blockList() {
         {"constel", "Constellation / XY", "Displays"}, {"histogram", "Histogram", "Displays"}, {"eye", "Eye diagram", "Displays"},
         {"probe", "Number display (probe)", "Displays"}, {"text", "Text display", "Displays"}, {"bits", "Bits / symbols view", "Displays"},
         {"framesview", "Frames view (hex)", "Displays"}, {"ax25", "AX.25 packets", "Displays"}, {"image", "Image view", "Displays"},
-        {"analyzer", "Analyzer", "Displays"},
+        {"analyzer", "Analyzer", "Displays"}, {"gnssacq", "GNSS satellite list (acquisition)", "Displays"},
         // code
         {"script", "Script (Lua)", "Code"}, {"plugin", "Plugin (native .dll / .so)", "Code"},
         {"subchain", "Subchain (a saved chain as a block)", "Code"}, {"subin", "Subchain input", "Code"}, {"subout", "Subchain output", "Code"},
@@ -1460,6 +1483,7 @@ inline const std::vector<BlockInfo>& blockList() {
         {"keysrc", "Key source", "Crypto"}, {"cipher", "Cipher (AES)", "Crypto"}, {"xorbrute", "Brute force (XOR key)", "Crypto"},
         // outputs
         {"audio", "Audio out (speaker / sound card)", "Sinks"}, {"wavsink", "WAV file (record)", "Sinks"}, {"bytesink", "Byte file (record)", "Sinks"},
+        {"hackrftx", "HackRF transmitter", "Sinks"},
         // files and the network
         {"msglog", "Message log", "Network"}, {"mapsink", "Position to map", "Network"}, {"jsonout", "JSON lines (stdout / file)", "Network"},
         {"udpsink", "UDP send", "Network"}, {"tcpsink", "TCP server (send)", "Network"}, {"zmqpub", "ZeroMQ PUB (send)", "Network"},
@@ -1477,6 +1501,10 @@ inline const char* blockTags(const std::string& t) {
         {"rxin", "receiver radio input channel baseband iq second another sdr rx odbiornik wejscie kanal drugi"},
         {"srciq", "generator oscillator nco tone carrier sine cosine complex exponential test signal generator sygnalu nosna ton sinus oscylator"},
         {"srcreal", "generator oscillator tone sine square triangle sawtooth ramp dc constant function generator sinus prostokat trojkat pila stala sygnal testowy"},
+        {"gnsssim", "gnss gps l1 c/a ca code generator spoofing spoof simulator galileo satellite navigation 1575 ephemeris doppler constellation nawigacja satelitarna generator symulator spoofing"},
+        {"gnssacq", "gnss gps acquisition satellite list prn doppler code phase c/n0 cno receiver sky view akwizycja lista satelitow odbior monitor widoczne satelity"},
+        {"gnssl1", "gnss gps l1 c/a full signal navigation message ephemeris position fix spoofing spoof lnav subframe nav data location pelny sygnal nawigacyjny efemerydy pozycja fix spoofing lokalizacja"},
+        {"chirpjam", "chirp sweep jammer gnss gps l1 interference jamming swept carrier zaklocanie zaglusz zakloceniaarka pasma"},
         {"noiseiq", "awgn gaussian white noise channel model snr test szum bialy gaussa kanal"},
         {"noisereal", "awgn gaussian uniform white noise dither test szum bialy gaussa rownomierny"},
         {"bitsrc", "prbs pn9 pn15 pn23 pseudo random sequence ber test data bity losowe generator danych"},
@@ -1526,6 +1554,7 @@ inline const char* blockTags(const std::string& t) {
         {"fsktones", "fsk tone detector goertzel mark space afsk dtmf wykrywanie tonow"},
         {"lora", "lora chirp css spread spectrum semtech sx1276 sx1278 sx1262 llcc68 ebyte e22 e32 e220 rfm95 lorawan meshtastic ttn spreading factor iot telemetria modul radiowy"},
         {"loramod", "lora modulator transmitter chirp css test loopback semtech nadajnik"},
+        {"pktbuild", "packet builder frame preamble sync word length header own protocol transmitter framer wlasny protokol ramka preambula nadajnik"},
         {"lenpkt", "packet length field byte cc1101 sx1276 fsk rfm69 si4463 variable length frame sync payload pakiet dlugosc ramki telemetria"},
         {"fields", "telemetry fields decode bytes integer uint16 int16 float little big endian scale parse sensor value temperature voltage telemetria pola dekodowanie czujnik"},
         {"matrix", "stereo matrix l r left right mpx sum difference wfm broadcast radio stereo lewy prawy"},
@@ -1589,6 +1618,9 @@ inline const char* blockTags(const std::string& t) {
         {"wavsink", "wav file record save output iq recording zapis nagrywanie plik"},
         {"bytesink", "file record save bytes binary output dump zapis plik binarny"},
         {"filesrc", "file recording playback wav sigmf iq cf32 cs16 cs8 cu8 rtl_sdr hackrf replay test vector nagranie plik odtwarzanie"},
+        {"morsetx", "morse cw text message keyer send telegraphy ham transmit beacon alfabet morsa telegrafia wiadomosc tekst nadawanie klucz"},
+        {"morserx", "morse cw decoder text telegraphy ham receive alfabet morsa telegrafia dekoder odbior tekst"},
+        {"sigbank", "signal bank library recordings replay capture record playback switch delete trash remote key fob 433 replay attack list store multiple bank sygnalow nagrania odtwarzanie przechwycone pilot replay przelaczanie kosz usun"},
         {"udpsrc", "udp network receive socket gnu radio gqrx stream iq audio siec odbior"},
         {"tcpsrc", "tcp client network receive socket gnu radio rtl_tcp stream iq siec odbior klient"},
         {"zmqsub", "zeromq zmq sub subscribe gnu radio network receive siec odbior"},
@@ -1600,6 +1632,10 @@ inline const char* blockTags(const std::string& t) {
         {"tcpsink", "tcp server network send socket gnu radio stream output siec serwer wysylanie"},
         {"zmqpub", "zeromq zmq pub publish gnu radio network send siec publikowanie"},
         {"kiss", "kiss tnc ax25 aprs direwolf aprsis32 xastir yaac packet tcp server"},
+        {"mpx", "fm stereo rds encoder mpx multiplex pilot radiotext broadcast transmitter ps koder nadajnik radio samochod"},
+        {"audioin", "audio in microphone mic sound card input wav mp3 flac file talk ptt voice mikrofon karta dzwiekowa plik glos wejscie"},
+        {"voicemod", "voice modulator nfm fm am ssb usb lsb wfm transmit audio speech ctcss pre-emphasis modulator glos mowa nadawanie"},
+        {"hackrftx", "hackrf transmitter transmit tx ptt radio output on air sink nadajnik nadawanie wysylanie"},
         {"comment", "comment note notes readme help how to use instructions description label sticky komentarz notatka opis instrukcja jak uzywac pomoc"},
         {"mqtt", "mqtt home assistant node red mosquitto iot broker publish sensor czujnik"},
         {"convenc2", "convolutional encoder fec k5 k7 k9 rate 1/2 1/3 punctured 2/3 3/4 koder splotowy"},
@@ -1680,6 +1716,10 @@ inline std::unique_ptr<Block> makeBlockRaw(const std::string& t) {
     // the general library
     if (t == "srciq") return std::make_unique<SignalSourceIQ>();
     if (t == "srcreal") return std::make_unique<SignalSourceReal>();
+    if (t == "gnsssim") return std::make_unique<GnssGen>();
+    if (t == "gnssl1") return std::make_unique<GnssL1Full>();
+    if (t == "gnssacq") return std::make_unique<GnssAcq>();
+    if (t == "chirpjam") return std::make_unique<ChirpJammer>();
     if (t == "noiseiq") return std::make_unique<NoiseSource>(true);
     if (t == "noisereal") return std::make_unique<NoiseSource>(false);
     if (t == "bitsrc") return std::make_unique<BitSource>();
@@ -1741,9 +1781,13 @@ inline std::unique_ptr<Block> makeBlockRaw(const std::string& t) {
     if (t == "bytesink") return std::make_unique<ByteSink>();
     if (t == "lora") return std::make_unique<LoraRx>();
     if (t == "loramod") return std::make_unique<LoraMod>();
+    if (t == "pktbuild") return std::make_unique<PacketBuilder>();
     if (t == "lenpkt") return std::make_unique<LengthPackets>();
     if (t == "fields") return std::make_unique<FieldsBlock>();
     if (t == "filesrc") return std::make_unique<FileSourceBlock>();
+    if (t == "morsetx") return std::make_unique<MorseTx>();
+    if (t == "morserx") return std::make_unique<MorseRx>();
+    if (t == "sigbank") return std::make_unique<SignalBankBlock>();
     if (t == "udpsrc") return std::make_unique<UdpSource>();
     if (t == "tcpsrc") return std::make_unique<TcpSource>(false);
     if (t == "zmqsub") return std::make_unique<TcpSource>(true);
@@ -1770,6 +1814,10 @@ inline std::unique_ptr<Block> makeBlockRaw(const std::string& t) {
     if (t == "fll") return std::make_unique<FllBandEdge>();
     if (t == "equalizer") return std::make_unique<EqualizerBlock>();
     if (t == "gfsk") return std::make_unique<GfskDemod>();
+    if (t == "mpx") return std::make_unique<StereoMpx>();
+    if (t == "audioin") return std::make_unique<AudioIn>();
+    if (t == "voicemod") return std::make_unique<VoiceMod>();
+    if (t == "hackrftx") return std::make_unique<HackRfSink>();
     if (t == "comment") return std::make_unique<CommentBlock>();
     if (auto late = makeLateBlock(t)) return late;
     return nullptr;
@@ -1838,6 +1886,7 @@ public:
     std::vector<std::unique_ptr<Block>> nodes;
     std::vector<Link> links;
     AudioRing audio;
+    TxKey txKey;
     int nextId = 1;
     long long processed = 0;
 
@@ -1846,6 +1895,7 @@ public:
     // mtx held by the caller for all of these
     void clear() {
         nodes.clear(); links.clear(); nextId = 1; orderDirty = true;
+        txKey = TxKey();
         fifo.clear(); lined.clear();
         auto in = makeBlock("input");
         in->id = nextId++; in->x = 40; in->y = 60;
@@ -1857,7 +1907,7 @@ public:
     Block* add(const std::string& type, float x, float y) {
         auto b = makeBlock(type);
         if (!b || type == "input") return nullptr;
-        b->id = nextId++; b->x = x; b->y = y; b->audio = &audio;
+        b->id = nextId++; b->x = x; b->y = y; b->audio = &audio; b->key = &txKey;
         nodes.push_back(std::move(b));
         orderDirty = true;
         return nodes.back().get();
@@ -1957,6 +2007,9 @@ public:
     void run(double tick) {
         if (orderDirty) computeOrder();
         runningChain() = &name;
+        txKey.transmitters = 0;
+        for (auto& n : nodes) if (n->isTransmitter) txKey.transmitters++;
+        if (!txKey.on) txKey.onAir = false;
         std::vector<const Stream*> ins;
         for (Unit& u : units) {
             if (u.loop) { runLoop(u, tick); continue; }
@@ -2252,7 +2305,7 @@ public:
             b->id = (int)jn.getNumber("id", 0);
             b->x = (float)jn.getNumber("x", 40); b->y = (float)jn.getNumber("y", 60);
             b->viewW = (float)jn.getNumber("vw", 0); b->viewH = (float)jn.getNumber("vh", 0);
-            b->audio = &audio;
+            b->audio = &audio; b->key = &txKey;
             if (const orbit::JsonValue* ps = jn.get("params")) {
                 for (auto& p : b->params) {
                     const orbit::JsonValue* pv = ps->get(p.key);
@@ -2284,6 +2337,7 @@ public:
             nn.insert(nn.begin(), std::move(in));
         }
         nodes = std::move(nn);
+        txKey = TxKey();   // never transmits by itself after opening
         links.clear();
         fifo.clear(); lined.clear();
         nextId = maxId + 1;

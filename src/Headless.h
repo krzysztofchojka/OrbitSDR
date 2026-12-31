@@ -7,6 +7,7 @@
 //    orbitsdr --run CHAIN [--source SPEC] [--freq HZ] [--rate S/s] [--gain DB]
 //             [--chan-offset HZ] [--chan-width HZ] [--seconds N] [--fast]
 //             [--set ID.KEY=VALUE ...] [--no-print] [--quiet]
+//             [--press ID.BUTTON[@SECONDS] ...]
 //    orbitsdr --test FILE.test.json | FOLDER
 //    orbitsdr --list-blocks
 //
@@ -14,7 +15,8 @@
 //  SPEC:  none (only the chain's own sources: generators, File source,
 //         UDP / TCP / ZeroMQ), file:PATH (a recording: WAV, SigMF, raw),
 //         rtl_tcp://HOST:PORT, rtlsdr[:INDEX], sdrplay[:SERIAL],
-//         mirisdr[:USB-PORT] (an RSP with the open source driver, e.g. mirisdr:1:3)
+//         mirisdr[:USB-PORT] (an RSP with the open source driver, e.g. mirisdr:1:3),
+//         hackrf[:SERIAL] (the end of the serial number is enough)
 //         (--hw NAME=VALUE: a radio option, e.g. antenna=1 for the RSPdx's port B).
 //  The source's I/Q goes to the chain's Channel input, cut to a channel
 //  (--chan-offset / --chan-width, like the orange Analyzer channel) or
@@ -37,6 +39,7 @@ struct Options {
     double freq = 0, rate = 0, gain = -1, chanOffset = 0, chanWidth = 0, seconds = 0;
     bool fast = false, quiet = false, print = true;
     std::vector<std::string> sets;   // "ID.KEY=VALUE"
+    std::vector<std::string> presses;   // "ID.BUTTON[@SECONDS]": a block's button (0 = the first) pressed at that time
     std::vector<std::string> hw;     // "NAME=VALUE": radio options (antenna, bias_t, ppm ...)
     std::string baseDir;             // relative paths in a test are relative to its file
 };
@@ -149,16 +152,18 @@ inline int run(const Options& o, Capture* cap, std::string& err) {
         if (!rec.open(path, 0, o.rate > 0 ? o.rate : 0)) { err = rec.err; return 2; }
         kind = File; rate = rec.rate;
     } else if (spec.rfind("rtl_tcp://", 0) == 0 || spec.rfind("rtlsdr", 0) == 0 || spec.rfind("sdrplay", 0) == 0 ||
-               spec.rfind("mirisdr", 0) == 0) {
-        const bool tcp = spec[3] == '_', play = spec[0] == 's', miri = spec[0] == 'm';
+               spec.rfind("mirisdr", 0) == 0 || spec.rfind("hackrf", 0) == 0) {
+        const bool tcp = spec[3] == '_', play = spec[0] == 's', miri = spec[0] == 'm', hackrf = spec[0] == 'h';
         std::string id;
         if (play) { dev.reset(new SdrPlaySource()); id = spec.size() > 8 ? spec.substr(8) : std::string(); }
         else if (miri) { dev.reset(new LibMiriSource()); id = spec.size() > 8 ? spec.substr(8) : std::string(); }
+        else if (hackrf) { dev.reset(new HackRfSource()); id = spec.size() > 7 ? spec.substr(7) : std::string(); }
         else if (tcp) { dev.reset(new RtlTcpSource()); id = spec.substr(10); }
         else { dev.reset(new RtlSdrSource()); id = spec.size() > 7 ? spec.substr(7) : std::string("0"); }
         if (!dev->open(id, (uint32_t)(o.rate > 0 ? o.rate : 2048000))) { err = "cannot open " + spec; return 2; }
         if (o.freq > 0) dev->setCenterFrequency((long long)o.freq);
         if (o.gain >= 0) dev->setGain((int)o.gain);
+        for (const auto& b : pipe.nodes) if (b->wantsSteadyGain()) dev->setBurstAgc(true);
         for (const auto& h : o.hw) {
             const size_t eq = h.find('=');
             if (eq == std::string::npos) { err = "--hw wants NAME=VALUE, got " + h; return 2; }
@@ -166,7 +171,7 @@ inline int run(const Options& o, Capture* cap, std::string& err) {
         }
         dev->start();
         kind = Device; rate = dev->getSampleRate();
-    } else if (spec != "none") { err = "unknown --source " + spec + " (none, file:PATH, rtl_tcp://HOST:PORT, rtlsdr[:N], sdrplay[:SERIAL], mirisdr[:USB-PORT])"; return 2; }
+    } else if (spec != "none") { err = "unknown --source " + spec + " (none, file:PATH, rtl_tcp://HOST:PORT, rtlsdr[:N], sdrplay[:SERIAL], mirisdr[:USB-PORT], hackrf[:SERIAL])"; return 2; }
 
     NarrowChannel nc;
     const bool cut = o.chanWidth > 0 && kind != None;
@@ -187,10 +192,19 @@ inline int run(const Options& o, Capture* cap, std::string& err) {
     const auto t0 = clk::now();
     auto lastNote = t0;
     double signal = 0.0;   // seconds of signal processed
+    auto lastData = t0;    // of a radio: without samples the chain goes on by the clock
     std::vector<Complex> raw;
     std::vector<pl::CF> iqf;
     std::vector<float> ref;
     std::vector<pl::CF> chan;
+    struct Press { int id, button; double at; };
+    std::vector<Press> presses;
+    for (const auto& s : o.presses) {
+        const size_t dot = s.find('.'), at = s.find('@');
+        Press p {std::atoi(s.c_str()), dot == std::string::npos ? 0 : std::atoi(s.c_str() + dot + 1), at == std::string::npos ? 0.0 : std::atof(s.c_str() + at + 1)};
+        if (!pipe.find(p.id) || p.button < 0 || p.button >= (int)pipe.find(p.id)->buttons().size()) { err = "--press " + s + ": no such block or button"; return 2; }
+        presses.push_back(p);
+    }
     while (!stopFlag()) {
         double tick = 0.02;
         chan.clear();
@@ -206,9 +220,15 @@ inline int run(const Options& o, Capture* cap, std::string& err) {
         } else if (kind == Device) {
             raw.resize((size_t)std::max(1.0, rate * 0.05));
             const int got = dev->read(raw.data(), (int)raw.size());
-            if (got <= 0) { std::this_thread::sleep_for(std::chrono::milliseconds(3)); continue; }
-            raw.resize((size_t)got);
-            tick = got / rate;
+            const auto now = clk::now();
+            if (got <= 0) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(3));
+                // e.g. a transmitter in the chain has the radio now
+                if (now - lastData < std::chrono::milliseconds(120)) continue;
+                tick = 0.02;
+                lastData += std::chrono::milliseconds(20);
+            } else { tick = got / rate; lastData = now; }
+            raw.resize((size_t)std::max(0, got));
             if (cut) nc.process(raw.data(), raw.size(), chan);
             else { chan.reserve(raw.size()); for (const Complex& c : raw) chan.emplace_back((float)c.real(), (float)c.imag()); }
         } else if (o.fast) tick = 0.05;
@@ -219,6 +239,12 @@ inline int run(const Options& o, Capture* cap, std::string& err) {
                 pl::Stream& s = b->out[0];
                 s.clear(); s.type = pl::PT::IQ; s.rate = 0; s.freqHz = 0;
                 if (b->type == "input" && kind != None) { s.iq.swap(chan); s.rate = cut ? chRate : rate; s.freqHz = tagFreq; }
+            }
+            for (auto it = presses.begin(); it != presses.end();) {
+                if (signal < it->at) { ++it; continue; }
+                if (!o.quiet) std::fprintf(stderr, "[headless] %.1f s: \"%s\" on %s #%d\n", signal, pipe.find(it->id)->buttons()[(size_t)it->button].c_str(), pipe.find(it->id)->title.c_str(), it->id);
+                pipe.find(it->id)->onButton(it->button);
+                it = presses.erase(it);
             }
             pipe.run(tick);
             collect(pipe, cap, print);
@@ -241,7 +267,7 @@ inline int run(const Options& o, Capture* cap, std::string& err) {
             lastNote = clk::now();
             std::fprintf(stderr, "[headless] %.0f s of signal\n", signal);
             std::lock_guard<std::mutex> l(pipe.mtx);
-            for (auto& b : pipe.nodes) if (b->category == "Network" || b->category == "Sinks") std::fprintf(stderr, "    %s #%d: %s\n", b->title.c_str(), b->id, b->status().c_str());
+            for (auto& b : pipe.nodes) if (b->category == "Network" || b->category == "Sinks" || b->type == "audioin") std::fprintf(stderr, "    %s #%d: %s\n", b->title.c_str(), b->id, b->status().c_str());
         }
     }
     const long long lost = dev ? dev->droppedSamples() : 0;
@@ -285,6 +311,7 @@ inline Options optionsFrom(const orbit::JsonValue& t, const std::string& dir, co
     o.fast = !f || f->type != orbit::JsonValue::Bool || f->b;
     o.print = false; o.quiet = true;
     if (const orbit::JsonValue* s = t.get("set")) for (const auto& x : s->arr) o.sets.push_back(subst(x.str, tmp));
+    if (const orbit::JsonValue* s = t.get("press")) for (const auto& x : s->arr) o.presses.push_back(x.str);
     return o;
 }
 inline int runTestFile(const std::string& path) {
@@ -355,10 +382,11 @@ inline void usage() {
         "  orbitsdr --run CHAIN [options]     run a pipeline without the window\n"
         "      CHAIN                 a chain file (.json), or a saved chain's / preset's name\n"
         "      --source SPEC         none | file:PATH | rtl_tcp://HOST:PORT | rtlsdr[:INDEX] | sdrplay[:SERIAL]\n"
-        "                            | mirisdr[:USB-PORT] (an RSP without the SDRplay API)   (default none)\n"
+        "                            | mirisdr[:USB-PORT] (an RSP without the SDRplay API) | hackrf[:SERIAL]   (default none)\n"
         "      --hw NAME=VALUE       a radio option (antenna=0/1/2 on an RSPdx: port A/B/C; bias_t=1; ppm=N;\n"
         "                            lna_state=0..27 with --gain on an SDRplay: more = less gain, for strong signals;\n"
-        "                            mirisdr: fm_notch, dab_notch, attenuator=DB, direct_sampling, ref_out, port_tie)\n"
+        "                            mirisdr: fm_notch, dab_notch, attenuator=DB, direct_sampling, ref_out, port_tie;\n"
+        "                            hackrf: amp=1, lna_gain=0..40, vga_gain=0..62 instead of --gain)\n"
         "      --freq HZ             radio frequency (tunes the radio; tags the stream)\n"
         "      --rate S/s            radio sample rate (or the rate of a raw recording)\n"
         "      --gain DB             radio gain (default: automatic)\n"
@@ -367,6 +395,8 @@ inline void usage() {
         "      --seconds N           stop after N seconds of signal\n"
         "      --fast                not real time: recordings as fast as the chain can take them\n"
         "      --set ID.KEY=VALUE    change a block's parameter (repeatable)\n"
+        "      --press ID.N[@SEC]    press a block's button N (0 = the first) after SEC seconds (repeatable), e.g. the\n"
+        "                            TRANSMIT button of a HackRF transmitter; nothing transmits without it\n"
         "      --no-print            do not print the frames reaching displays / sinks (JSON lines)\n"
         "      --quiet               no progress on stderr\n"
         "  orbitsdr --test PATH          run test vectors (*.test.json, a file or a folder)\n"
@@ -448,6 +478,7 @@ inline int main(int argc, char** argv) {
         else if (a == "--chan-width") o.chanWidth = std::atof(next().c_str());
         else if (a == "--seconds") o.seconds = std::atof(next().c_str());
         else if (a == "--set") o.sets.push_back(next());
+        else if (a == "--press") o.presses.push_back(next());
         else if (a == "--hw") o.hw.push_back(next());
         else if (a == "--fast") o.fast = true;
         else if (a == "--quiet") o.quiet = true;

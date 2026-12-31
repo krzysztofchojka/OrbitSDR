@@ -1,0 +1,14 @@
+{
+  "name": "GNSS acquisition: the native L1 generator's satellites are listed",
+  "chain": "chains/gnss-acquisition.json",
+  "seconds": 20,
+  "comment": "The correlation search runs on a background (wall-clock) thread; a long simulated run gives it real time to publish results.",
+  "expect": [
+    {"block": 3, "contains": "GNSS 8 satellites in view", "min_matches": 3},
+    {"block": 3, "contains": "PRN06", "min_matches": 3},
+    {"block": 3, "contains": "PRN11", "min_matches": 3},
+    {"block": 3, "contains": "PRN01", "min_matches": 3},
+    {"block": 3, "not_contains": "PRN03"},
+    {"block": 3, "not_contains": "PRN12"}
+  ]
+}

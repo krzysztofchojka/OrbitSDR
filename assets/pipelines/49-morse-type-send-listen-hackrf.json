@@ -1,0 +1,20 @@
+{
+  "preset": "Morse: type a message, send it, listen for the answer (HackRF)",
+  "description": "Sends typed text in Morse code and decodes what comes back. One HackRF can do both: it stops receiving for the message and goes on after it. Nothing is sent until Send is pressed",
+  "name": "Morse contact",
+  "nodes": [
+    {"id": 2, "type": "morsetx", "x": 20, "y": 20, "params": {"m": "CQ CQ TEST", "wpm": 20}},
+    {"id": 3, "type": "hackrftx", "x": 330, "y": 20, "params": {"f": 434.5, "vga": 0, "amp": 0, "level": -12, "max": 120, "keying": 1, "hang": 0.5, "id": 1, "call": ""}},
+    {"id": 1, "type": "input", "x": 20, "y": 400},
+    {"id": 4, "type": "morserx", "x": 20, "y": 530, "params": {"tone": 700}},
+    {"id": 5, "type": "text", "x": 330, "y": 480},
+    {"id": 6, "type": "waterfall", "x": 860, "y": 480},
+    {"id": 7, "type": "comment", "x": 860, "y": 20, "params": {"text": "# Send\n- Type your Callsign in the transmitter and the Message, press Send\n- The callsign goes first, then the message, then the radio is off\n# Listen\n- Put the receiver's orange channel over the signal. The decoder finds the strongest tone in it\n- The receiver can be the same HackRF or another radio\n- The text comes a second late; a message appears after a 2 s pause"}}
+  ],
+  "links": [
+    {"from": 2, "out": 0, "to": 3, "in": 0},
+    {"from": 1, "out": 0, "to": 4, "in": 0},
+    {"from": 4, "out": 0, "to": 5, "in": 0},
+    {"from": 1, "out": 0, "to": 6, "in": 0}
+  ]
+}

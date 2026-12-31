@@ -25,62 +25,6 @@
 #include <libusb.h>
 #endif
 
-// AGC in software: the chips have none. Works on ~50 ms windows, keeps the samples around
-// -28 dBFS (14 bits: plenty above the quantisation noise, and room for a new strong signal).
-class LibMiriAgc {
-public:
-    static constexpr int MIN_DB = 0, MAX_DB = 100, START_DB = 50;
-    std::atomic<int> gainDb {START_DB};          // the gain it wants
-    std::atomic<bool> burstMode {false};         // see RtlSoftAgc: judge the noise floor, not the packets
-    std::atomic<float> overload {0.0f};          // smoothed fraction of clipped samples
-
-    void reset() { n = clipped = 0; sum = 0.0; holdoff = 2; winCount = 0; overload = 0.0f; }
-
-    // interleaved I/Q, full scale 1.0
-    void analyse(const float* iq, size_t values, double rate, bool enabled) {
-        for (size_t i = 0; i < values; i++) {
-            const float v = iq[i];
-            if (v >= CLIP || v <= -CLIP) clipped++;
-            sum += (double)v * v;
-        }
-        n += values;
-        if ((double)n < rate * 2.0 * 0.05) return;
-        const float clipFrac = (float)((double)clipped / (double)n);
-        const float rmsDb = (float)(10.0 * std::log10(sum / (double)n * 2.0 + 1e-12));   // a full scale carrier = 0 dBFS
-        n = clipped = 0; sum = 0.0;
-        overload = 0.7f * overload.load() + 0.3f * clipFrac;
-        if (!enabled) { winCount = 0; return; }
-        if (holdoff > 0) { holdoff--; return; }
-
-        float level = rmsDb, clip = clipFrac;
-        if (burstMode) {   // the quietest window of a second
-            if (winCount == 0 || rmsDb < winRms) { winRms = rmsDb; winClip = clipFrac; }
-            if (++winCount < BURST_WINDOWS) return;
-            level = winRms; clip = winClip;
-        }
-        winCount = 0;
-
-        int step = 0;
-        const float err = level - TARGET_DB;
-        if (clip > 0.0001f) step = -std::max(clip > 0.01f ? 12 : 6, (int)std::min(err, 20.0f));
-        else if (err > DEADBAND_DB) step = -(int)std::min(err, 12.0f);
-        else if (err < -DEADBAND_DB) step = (int)std::min(-err * 0.5f, 6.0f);
-        const int next = std::clamp(gainDb.load() + step, MIN_DB, MAX_DB);
-        if (next == gainDb) return;
-        gainDb = next;
-        holdoff = 3;   // the control thread's delay, and samples still on their way
-    }
-
-private:
-    static constexpr float CLIP = 0.985f;   // the 8-bit format (10 MS/s) ends at 127/128
-    static constexpr float TARGET_DB = -28.0f, DEADBAND_DB = 6.0f;
-    static constexpr int BURST_WINDOWS = 20;
-    size_t n = 0, clipped = 0;
-    double sum = 0.0;
-    int holdoff = 2, winCount = 0;
-    float winRms = 0.0f, winClip = 0.0f;
-};
-
 class LibMiriSource : public IQSource {
     struct Settings {
         long long freq = 100000000;
@@ -120,7 +64,7 @@ class LibMiriSource : public IQSource {
     RingBuffer<Complex> ringBuffer;
     IQDecimator decimator;            // stream callback only, reset while nothing streams
     std::vector<Complex> cbBuf;
-    LibMiriAgc agc;
+    SoftGainAgc agc;   // the chips have none: around -28 dBFS (14 bits: plenty above the quantisation noise)
     double sampleRate = 2000000.0, hwSampleRate = 2000000.0;
     uint32_t hwRateWanted = 2000000;
     std::atomic<bool> deliver {false};        // the app wants the samples
@@ -302,7 +246,7 @@ class LibMiriSource : public IQSource {
     }
 
     void applySettings(const Settings& s) {
-        const int gain = s.gainDb < 0 ? agc.gainDb.load() : std::clamp(s.gainDb, 0, LibMiriAgc::MAX_DB);
+        const int gain = s.gainDb < 0 ? agc.gainDb.load() : std::clamp(s.gainDb, 0, agc.maxDb);
         agcOn = s.gainDb < 0;
         if (!tuned || !s.sameTune(applied)) {
             applied = s;
@@ -423,7 +367,7 @@ public:
         decimator.setFactor(requestedRate < SDRPLAY_MIN_HW_RATE ? computeDecimationFactor(SDRPLAY_DECIM_BASE_RATE, requestedRate) : 1);
         useBulk = false;
         dropped = 0;
-        agc.gainDb = LibMiriAgc::START_DB;
+        agc.gainDb = agc.startDb;
         if (!openRetry()) return false;
         readFeatures();
         sampleRate = hwSampleRate / decimator.getFactor();

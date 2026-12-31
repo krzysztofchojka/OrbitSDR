@@ -1,0 +1,20 @@
+{
+  "preset": "Capture and replay a remote / key fob (433 MHz ISM)",
+  "description": "Find, record and replay a radio remote, key fob or sensor on 433.92 MHz. Nothing is sent until TRANSMIT is pressed",
+  "name": "Capture and replay a remote",
+  "nodes": [
+    {"id": 1, "type": "input", "x": 20, "y": 20},
+    {"id": 4, "type": "wavsink", "x": 20, "y": 150, "params": {"start": 0, "to": 1}},
+    {"id": 2, "type": "waterfall", "x": 330, "y": 20},
+    {"id": 3, "type": "spectrum", "x": 330, "y": 330},
+    {"id": 5, "type": "sigbank", "x": 820, "y": 20, "params": {"start": 1, "loop": 0}},
+    {"id": 6, "type": "hackrftx", "x": 820, "y": 330, "params": {"f": 433.92, "vga": 10, "amp": 0, "level": -6, "max": 30}},
+    {"id": 7, "type": "comment", "x": 1180, "y": 20, "params": {"text": "# Find\n- Tune the receiver to 433.92 MHz (others: 868.3, 315), hold the button, watch the waterfall\n- Put the orange channel on the burst\n# Record\n- Record, press the button, Stop\n# Replay\n- Pick it in the Signal bank, set the transmitter to the channel's frequency (it is in the file's name), TRANSMIT\n- Rolling codes (cars, most garage doors) don't accept a replay\n- Only your own devices"}}
+  ],
+  "links": [
+    {"from": 1, "out": 0, "to": 2, "in": 0},
+    {"from": 1, "out": 0, "to": 3, "in": 0},
+    {"from": 1, "out": 0, "to": 4, "in": 0},
+    {"from": 5, "out": 0, "to": 6, "in": 0}
+  ]
+}

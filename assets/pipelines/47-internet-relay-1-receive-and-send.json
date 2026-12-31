@@ -1,0 +1,17 @@
+{
+  "preset": "Internet relay 1: receive here, send over the network",
+  "description": "The receiving end: the Channel input's I/Q (48 kS/s, 16 bit, about 1.5 Mbit/s) on a TCP port. The other end: Internet relay 2",
+  "name": "Internet relay: receive",
+  "nodes": [
+    {"id": 1, "type": "input", "x": 20, "y": 20},
+    {"id": 2, "type": "spectrum", "x": 20, "y": 170},
+    {"id": 3, "type": "resampleiq", "x": 330, "y": 20, "params": {"rate": 48000}},
+    {"id": 4, "type": "tcpsink", "x": 580, "y": 20, "params": {"port": 5006, "who": 0, "raw": 1}},
+    {"id": 5, "type": "comment", "x": 880, "y": 20, "params": {"text": "# This computer receives\n- Put the orange channel on the signal, up to about 40 kHz wide\n- Accept: the whole network, when the other computer is not this one\n# Over the internet\n- There is no password and no encryption in this link. Don't open the port on your router: join both computers in a VPN (Tailscale, WireGuard), or on the other one:\n$ ssh -L 5006:127.0.0.1:5006 user@this-computer\n- Wider signals: a higher rate, the same in both chains"}}
+  ],
+  "links": [
+    {"from": 1, "out": 0, "to": 2, "in": 0},
+    {"from": 1, "out": 0, "to": 3, "in": 0},
+    {"from": 3, "out": 0, "to": 4, "in": 0}
+  ]
+}

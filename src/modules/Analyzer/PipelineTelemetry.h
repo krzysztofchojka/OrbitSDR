@@ -69,6 +69,47 @@ public:
     }
 };
 
+// The transmitter's side of it: preamble, sync word and length in front of each frame. With "Bytes
+// to bits" and a modulator after it, a CRC (append) before it: a protocol of one's own.
+class PacketBuilder : public Block {
+    long long packets = 0, tooLong = 0;
+public:
+    PacketBuilder() {
+        type = "pktbuild"; title = "Packet builder (preamble, sync, length)"; category = "Frames"; ins = {{"frames", PT::Frames}}; setOuts({{"frames", PT::Frames}});
+        addNum("pre", "Preamble", 8, 0, 1024, 1, "bytes");
+        addText("preb", "Preamble byte (hex)", "0xAA");
+        addText("sync", "Sync word (0x.. or bits)", "0x930B51DE");
+        addChoice("lsz", "Length field", {"1 byte", "2 bytes, big-endian", "2 bytes, little-endian", "none"});
+        addNum("add", "Length = bytes of the frame +", 0, -1024, 1024, 1, "");
+        addNum("tail", "Bytes after the end", 1, 0, 1024, 1, "bytes");
+        showOnly("add", "lsz", {0, 1, 2});
+    }
+    std::string status() const override { return std::to_string(packets) + " packets" + (tooLong ? ", " + std::to_string(tooLong) + " too long: not sent" : std::string()); }
+    void process(const std::vector<const Stream*>& in) override {
+        Stream& o = out[0];
+        o.clear(); o.type = PT::Frames;
+        const auto sync = parsePattern(text("sync"));
+        warning = text("sync").empty() || (!sync.empty() && sync.size() % 8 == 0) ? "" : "the sync word must be whole bytes";
+        if (!in[0] || !warning.empty()) return;
+        o.rate = in[0]->rate;
+        const int lsz = choice("lsz");
+        const uint8_t pre = (uint8_t)std::strtoul(text("preb").c_str(), nullptr, 16);
+        for (const auto& f : in[0]->frames) {
+            const long L = (long)f.size() + (long)num("add");
+            if (lsz != 3 && (L < 0 || L > (lsz == 0 ? 0xFF : 0xFFFF))) { tooLong++; continue; }
+            std::vector<uint8_t> p((size_t)num("pre"), pre);
+            for (size_t i = 0; i < sync.size(); i += 8) { uint8_t b = 0; for (size_t k = 0; k < 8; k++) b = (uint8_t)((b << 1) | sync[i + k]); p.push_back(b); }
+            if (lsz == 1) p.push_back((uint8_t)(L >> 8));
+            if (lsz != 3) p.push_back((uint8_t)L);
+            if (lsz == 2) p.push_back((uint8_t)(L >> 8));
+            p.insert(p.end(), f.begin(), f.end());
+            p.insert(p.end(), (size_t)num("tail"), pre);
+            o.frames.push_back(std::move(p));
+            packets++;
+        }
+    }
+};
+
 // One field of a frame: "name type @offset [*scale] [+offset] [unit]"
 struct Field {
     std::string name, type, unit;

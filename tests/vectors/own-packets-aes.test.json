@@ -1,0 +1,12 @@
+{
+  "name": "Own packets with AES, a nonce in every packet",
+  "chain": "chains/own-packets-aes.json",
+  "seconds": 12,
+  "expect": [
+    {
+      "block": 25,
+      "contains": "Hello from OrbitSDR, packet",
+      "min_matches": 4
+    }
+  ]
+}

@@ -45,6 +45,7 @@ public:
 
     // Does an input of this workspace take receiver `rx`? (any thread)
     bool takes(int rx) { std::lock_guard<std::mutex> l(fm); return want.count(rx) > 0; }
+    bool steadyGain(int rx) { std::lock_guard<std::mutex> l(fm); return steady && want.count(rx) > 0; }
     std::set<int> taking() { std::lock_guard<std::mutex> l(fm); return want; }
 
     // A receiver's channel samples (its DSP thread): to every input that takes it
@@ -87,6 +88,7 @@ private:
     std::condition_variable cv;
     bool stopping = false;
     std::map<int, Feed> feeds;      // by input block id
+    bool steady = false;            // a block here wants the radio's gain to stay put
     std::set<int> want;             // the receivers its inputs take
     std::thread th;
     std::atomic<double> loadAvg {0.0};
@@ -140,10 +142,12 @@ private:
 
             std::map<int, int> subs;   // input block -> receiver
             std::set<int> rxs;
+            bool still = false;
             const auto t0 = clk::now();
             {
                 std::lock_guard<std::mutex> l(pipe.mtx);
                 for (auto& bp : pipe.nodes) {
+                    still = still || bp->wantsSteadyGain();
                     if (!bp->isInput) continue;
                     InputBlock* in = static_cast<InputBlock*>(bp.get());
                     const int rx = in->rxId();
@@ -181,6 +185,7 @@ private:
                 if (f.rx != kv.second) { f = Feed(); f.rx = kv.second; }
             }
             want = rxs;
+            steady = still;
         }
     }
 };
@@ -268,6 +273,12 @@ public:
     bool wants(int rx) {
         std::lock_guard<std::mutex> l(m);
         for (auto& t : tabs) if (t->takes(rx)) return true;
+        return false;
+    }
+    // a pipeline that takes it wants the radio's gain to stay put (Morse)
+    bool steadyGain(int rx) {
+        std::lock_guard<std::mutex> l(m);
+        for (auto& t : tabs) if (t->steadyGain(rx)) return true;
         return false;
     }
     std::set<int> wanted() {

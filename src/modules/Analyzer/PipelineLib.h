@@ -204,6 +204,37 @@ public:
     }
 };
 
+// A swept carrier: the signature of a cheap "GPS jammer" sold for car trackers. The sweep draws
+// a slanted line on a waterfall and raises the noise floor of a whole band. A source for lab work
+// on GNSS resilience (anechoic chamber / Faraday cage only in a protected band like L1).
+class ChirpJammer : public Block {
+    GenClock clk; double ph = 0.0, s = 0.0;
+public:
+    ChirpJammer() {
+        type = "chirpjam"; title = "Chirp / sweep jammer (I/Q)"; category = "Sources"; setOuts({{"out", PT::IQ}});
+        addNum("rate", "Sample rate", 2600000, 100, 20e6, 100000, "S/s");
+        addNum("span", "Sweep width", 2000000, 0, 20e6, 100000, "Hz");
+        addNum("period", "Sweep time", 0.001, 1e-5, 10, 0.0001, "s", 5);
+        addChoice("w", "Sweep", {"saw (one way)", "triangle (up and down)"});
+        addNum("off", "Centre offset", 0, -10e6, 10e6, 1000, "Hz");
+        addNum("a", "Amplitude", 1, 0, 10, 0.1, "", 2);
+    }
+    void process(const std::vector<const Stream*>&) override {
+        Stream& o = out[0]; o.clear(); o.type = PT::IQ; o.rate = num("rate");
+        const double rate = num("rate"), span = num("span"), off = num("off"), a = num("a");
+        const double ds = 1.0 / std::max(1e-6, num("period") * rate);
+        const bool tri = choice("w") == 1;
+        const size_t n = clk.take(tick, rate);
+        for (size_t i = 0; i < n; i++) {
+            const double frac = tri ? (s < 0.5 ? 4 * s - 1 : 3 - 4 * s) : 2 * s - 1;   // -1 .. +1
+            const double f = off + 0.5 * span * frac;
+            ph = std::fmod(ph + f / rate + 1.0, 1.0);
+            o.iq.push_back(CF((float)(a * std::cos(2 * PI_D * ph)), (float)(a * std::sin(2 * PI_D * ph))));
+            s += ds; if (s >= 1.0) s -= 1.0;
+        }
+    }
+};
+
 class NoiseSource : public Block {
     GenClock clk; std::mt19937 rng {12345};
     bool iq;
@@ -1471,7 +1502,8 @@ class WavSink : public Block {
 public:
     WavSink() { type = "wavsink"; title = "WAV file (record)"; category = "Sinks"; ins = {{"in", PT::Any}};
                 addChoice("start", "Start", {"with the Record button", "at once (headless runs, test vectors)"});
-                addText("path", "File (empty: recordings folder)", ""); }
+                addChoice("to", "Save to", {"recordings folder", "signal bank (for the Signal bank block)"});
+                addText("path", "File (empty: a timestamped name)", ""); }
     bool autoStarted = false;
     ~WavSink() override { stop(); }
     std::vector<std::string> buttons() const override { return {f.is_open() ? "Stop" : "Record"}; }
@@ -1487,7 +1519,16 @@ public:
         if (wantStart) {
             wantStart = false;
             ch = in[0]->type == PT::IQ ? 2 : 1; rate = (uint32_t)std::lround(in[0]->rate);
-            path = text("path").empty() ? outPath(ch == 2 ? "pipeline_iq" : "pipeline_audio", ".wav") : text("path");
+            const std::string prefix = ch == 2 ? "pipeline_iq" : "pipeline_audio";
+            if (!text("path").empty()) path = text("path");
+            else if (choice("to") == 1) {
+                char nm[64]; const std::time_t now = std::time(nullptr);
+                std::strftime(nm, sizeof(nm), "_%Y%m%d_%H%M%S", std::localtime(&now));
+                // the frequency goes into the name: a WAV file has no place for it (read by the Signal bank)
+                char mhz[40] = "";
+                if (in[0]->freqHz > 0) std::snprintf(mhz, sizeof(mhz), "%.4f_MHz_", in[0]->freqHz / 1e6);
+                path = (std::filesystem::path(bankDir()) / (mhz + prefix + nm + ".wav")).string();
+            } else path = outPath(prefix, ".wav");
             f.open(path, std::ios::binary);
             if (!f) { msg = "could not write " + path; return; }
             header();

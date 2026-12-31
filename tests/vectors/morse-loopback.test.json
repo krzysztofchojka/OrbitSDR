@@ -1,0 +1,9 @@
+{
+  "name": "Morse keyer, noise, Morse decoder, a script that answers",
+  "chain": "chains/morse-loopback.json",
+  "seconds": 60,
+  "expect": [
+    {"block": 7, "contains": "TEST DE ORBIT QRV?", "min_matches": 2},
+    {"block": 9, "contains": "ANSWER TO", "min_matches": 2}
+  ]
+}

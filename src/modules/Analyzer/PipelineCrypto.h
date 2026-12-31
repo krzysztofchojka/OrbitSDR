@@ -104,7 +104,9 @@ public:
         addChoice("algo", "Algorithm", {"AES-128 CTR", "AES-256 CTR", "AES-128 ECB", "AES-256 ECB"});
         addText("key", "Key (hex; 16 or 32 bytes)", "000102030405060708090A0B0C0D0E0F");
         addText("nonce", "CTR nonce (hex, 16 bytes)", "0");
-        showOnly("nonce", "algo", {0, 1});
+        // the same nonce for every packet repeats the key stream: two packets XORed show their texts
+        addChoice("nm", "Nonce", {"fixed (as above)", "encrypt: new for every packet, sent in front", "decrypt: from the packet's front"});
+        showOnly("nonce", "algo", {0, 1}); showOnly("nm", "algo", {0, 1});
     }
     std::string status() const override { return warnKey; }
     std::string warnKey;
@@ -131,9 +133,20 @@ public:
         crypto::Aes aes; aes.setKey(key.data(), key.size());
         uint8_t nonce[16] = {};
         if (ctr) { auto nv = crypto::parseHex(text("nonce")); for (size_t i = 0; i < nv.size() && i < 16; i++) nonce[i] = nv[i]; }
+        const int nm = ctr ? choice("nm") : 0;
         for (const auto& f : in[0]->frames) {
             std::vector<uint8_t> g = f;
-            if (ctr) aes.ctr(nonce, f.data(), g.data(), f.size());
+            if (nm == 1) {   // 8 random bytes, the other 8 count the blocks
+                std::random_device rd;
+                for (int i = 0; i < 16; i++) nonce[i] = i < 8 ? (uint8_t)rd() : 0;
+                aes.ctr(nonce, f.data(), g.data(), f.size());
+                g.insert(g.begin(), nonce, nonce + 8);
+            } else if (nm == 2) {
+                if (f.size() < 8) continue;
+                for (int i = 0; i < 16; i++) nonce[i] = i < 8 ? f[(size_t)i] : 0;
+                g.assign(f.begin() + 8, f.end());
+                aes.ctr(nonce, f.data() + 8, g.data(), g.size());
+            } else if (ctr) aes.ctr(nonce, f.data(), g.data(), f.size());
             else { g.resize((f.size() + 15) / 16 * 16, 0); aes.ecbEncrypt(f.data(), g.data(), g.size()); }   // ECB: this block only encrypts
             o.frames.push_back(std::move(g));
         }

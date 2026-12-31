@@ -55,6 +55,9 @@ The **Channel input** block has a *Receiver* list:
 When you pick a receiver, its **Signal analyzer is switched on by itself**. Drag and resize the
 orange channel on that receiver's spectrum to choose what goes in:
 
+- At first the channel sits on the tuner and moves with it: the block shows `follows tuner`. To put it
+  elsewhere, drag its **handle on the tuning bar** (the scale under the spectrum), not the band on the
+  spectrum: a click there moves the tuner. Dropped on the tuner, the handle follows it again.
 - The channel's sample rate is twice its width (at least 4 kS/s), and never above the radio's
   rate.
 - The input block shows the frequency, width and rate, for example
@@ -765,6 +768,114 @@ parameters (key, default, range).
 | `speed` | Speed | 0 | 0 = real time, 1 = 2 x, 2 = 5 x, 3 = 10 x, 4 = as fast as possible |
 | `loop` | At the end | 0 | 0 = start again, 1 = stop |
 
+#### Signal bank (record / replay)  (`sigbank`)
+
+- in: none
+- out: I/Q (I/Q), real (real)
+- keywords: signal bank library recordings replay capture record playback switch delete trash remote key fob 433 replay attack list store multiple bank sygnalow nagrania odtwarzanie przechwycone pilot replay przelaczanie kosz usun
+
+| key | parameter | default | range / choices |
+|---|---|---|---|
+| `sig` | Signal | 0 | list from the system (saved by name too, as `sig__name`) |
+| `fmt` | Format | 0 | 0 = auto (WAV, SigMF, by extension), 1 = I/Q float32 (cf32, GNU Radio complex), 2 = I/Q int16 (cs16), 3 = I/Q int8 (cs8, HackRF), 4 = I/Q uint8 (cu8, rtl_sdr / rtl_tcp), 5 = real float32 (f32), 6 = real int16 (s16, audio) |
+| `rate` | Sample rate (raw files) | 2000000 S/s | 100 .. 1e+08 S/s |
+| `freq` | Frequency (0: from the file) | 0 Hz | 0 .. 1e+11 Hz |
+| `speed` | Speed | 0 | 0 = real time, 1 = 2 x, 2 = 5 x, 3 = 10 x, 4 = as fast as possible |
+| `loop` | At the end | 0 | 0 = start again, 1 = play once and stop |
+| `start` | Play | 0 | 0 = with the Play button, 1 = when a transmitter here keys up, 2 = at once (headless, tests) |
+
+A small library of recordings kept in one folder (the recordings folder's `signal_bank`). Pick one from
+the *Signal* list and switch between them. Captures made by the **WAV file** block with *Save to = signal bank*
+appear in the list within a second.
+
+- **Save as** saves a copy of the selected recording anywhere (SigMF: both files). **Add** copies a file into the bank; it never overwrites one.
+- **Delete** removes the selected file (and a SigMF's `.sigmf-data` with it).
+- *Play* = *when a transmitter here keys up* feeds a **HackRF transmitter**: TRANSMIT starts it, a second click (STOP)
+  ends it. The recording repeats meanwhile, unless *At the end* is *play once and stop*.
+- An I/Q recording above 8 MS/s gives a warning: the computer or the radio may not keep up. Record a narrower channel.
+
+Reads the same file formats as **File source**.
+
+#### Audio in (microphone / file)  (`audioin`)
+
+- in: none
+- out: audio (left) (real), right (real), file name (frames)
+- keywords: audio in microphone mic sound card input wav mp3 flac file talk ptt voice mikrofon karta dzwiekowa plik glos wejscie
+
+| key | parameter | default | range / choices |
+|---|---|---|---|
+| `src` | Sound from | 0 | 0 = microphone / sound card, 1 = file (WAV, MP3, FLAC) |
+| `dev` | Input | 0 | list from the system (saved by name too, as `dev__name`) |
+| `path` | File | "" | text |
+| `link` | Play button | 0 | 0 = plays and transmits, 1 = only plays |
+| `loop` | At the end | 0 | 0 = stop, 1 = start again |
+| `db` | Gain | 0 dB | -40 .. 40 dB |
+| `ch` | Channels | 0 | 0 = mono (both mixed), 1 = stereo |
+
+#### GNSS L1 C/A generator (I/Q)  (`gnsssim`)
+
+- in: none
+- out: I/Q (I/Q)
+- keywords: gnss gps l1 c/a ca code generator spoofing spoof simulator galileo satellite navigation 1575 ephemeris doppler constellation nawigacja satelitarna generator symulator spoofing
+
+| key | parameter | default | range / choices |
+|---|---|---|---|
+| `loc` | Location (lat lon alt) | "54.5189 18.5305 10" | text |
+| `rate` | Sample rate | 2600000 S/s | 500000 .. 1e+07 S/s |
+| `sats` | Satellites (strongest in view) | 8 | 1 .. 12 |
+| `mask` | Elevation mask | 5 deg | 0 .. 30 deg |
+| `tsec` | Start time | 0 s | 0 .. 604800 s |
+| `speed` | Time speed | 1 x | 0 .. 100 x |
+| `nav` | Navigation data | 0 | 0 = none (acquisition demo), 1 = 50 bps test pattern |
+| `level` | Output level | 0.50 | 0 .. 1 |
+
+This block builds a nominal constellation and an acquirable C/A structure, but **no real navigation data**, so a receiver acquires it but cannot compute a position fix. For a fix, use the full-signal generator below.
+
+#### GNSS L1 C/A full signal (nav data, fix)  (`gnssl1`)
+
+- in: none
+- out: I/Q (I/Q)
+- keywords: gnss gps l1 c/a full signal navigation message ephemeris position fix spoofing lnav subframe nav data location
+- Builds the complete L1 C/A signal for the typed location **including a real 50 bps GPS navigation message** (ephemeris), from a self-consistent synthetic 24-satellite constellation, so a receiver reads the data and solves a **position fix** at that location. Self-sufficient - no external file or tool. The nav-message machinery is ported from `gps-sdr-sim` (MIT); see `src/modules/Analyzer/PipelineGnssNav.h`. **Shielded chamber only.**
+
+| key | parameter | default | range / choices |
+|---|---|---|---|
+| `loc` | Location (lat lon alt) | "54.5189 18.5305 10" | text |
+| `rate` | Sample rate | 2600000 S/s | 1000000 .. 1e+07 S/s |
+| `sats` | Satellites (max) | 10 | 4 .. 12 |
+| `mask` | Elevation mask | 5 deg | 0 .. 30 deg |
+| `tsec` | Scenario time | 100000 s | 0 .. 604800 s |
+| `level` | Output level | 0.50 | 0 .. 1 |
+
+#### GNSS satellite list (acquisition)  (`gnssacq`)
+
+- in: in (I/Q)
+- out: list (Frames)
+- keywords: gnss gps acquisition satellite list prn doppler code phase c/n0 receiver sky view
+- A software GPS acquisition front-end: parallel code-phase search (FFT) over PRN 1-32 and a Doppler grid, listing each satellite found (PRN, Doppler, code phase, estimated C/N0) as a bar chart and as text frames. Acquisition only - no tracking, no nav decode, **no position fix**. The heavy search runs on a background thread so it never stalls the pipeline. **Needs an input of at least ~2 MS/s** (L1 C/A is ~2 MHz wide); below that it says the rate is too low.
+
+| key | parameter | default | range / choices |
+|---|---|---|---|
+| `intms` | Integration | 4 ms | 1 .. 20 ms |
+| `dopmax` | Doppler search (+-) | 5000 Hz | 1000 .. 10000 Hz |
+| `cn0` | Detection threshold | 37 dB-Hz | 25 .. 50 dB-Hz |
+| `upd` | Update every | 1.0 s | 0.2 .. 5 s |
+
+#### Chirp / sweep jammer (I/Q)  (`chirpjam`)
+
+- in: none
+- out: out (I/Q)
+- keywords: chirp sweep jammer gnss gps l1 interference jamming swept carrier zaklocanie zaglusz zakloceniaarka pasma
+
+| key | parameter | default | range / choices |
+|---|---|---|---|
+| `rate` | Sample rate | 2600000 S/s | 100 .. 2e+07 S/s |
+| `span` | Sweep width | 2000000 Hz | 0 .. 2e+07 Hz |
+| `period` | Sweep time | 0.00100 s | 1e-05 .. 10 s |
+| `w` | Sweep | 0 | 0 = saw (one way), 1 = triangle (up and down) |
+| `off` | Centre offset | 0 Hz | -1e+07 .. 1e+07 Hz |
+| `a` | Amplitude | 1.00 | 0 .. 10 |
+
 #### UDP receive  (`udpsrc`)
 
 - in: none
@@ -1304,6 +1415,25 @@ parameters (key, default, range).
 | `dc` | Frequency offset | 0 | 0 = follow (remove the mean), 1 = none |
 | `inv` | Bits | 0 | 0 = high frequency = 1, 1 = high frequency = 0 |
 
+#### Morse decoder (CW to text)  (`morserx`)
+
+- in: I/Q (I/Q)
+- out: messages (frames), words (frames)
+- keywords: morse cw decoder text telegraphy ham receive alfabet morsa telegrafia dekoder odbior tekst
+
+| key | parameter | default | range / choices |
+|---|---|---|---|
+| `find` | Listen | 0 | 0 = to the strongest tone, 1 = near the Tone (+-300 Hz) |
+| `tone` | Tone (from the channel's middle) | 700 Hz | -100000 .. 100000 Hz |
+| `end` | Message ends after | 2.0 s | 0.5 .. 30 s |
+
+*Listen: to the strongest tone* finds the Morse signal anywhere in the channel, so the channel only has to cover it. With several
+signals in the channel choose *near the Tone*. It follows the speed by itself. The text comes about a second late: the
+decoder first finds the tone, then decodes from the beginning. *messages* gives a frame after a pause of
+*Message ends after*, *words* one for every word.
+While a chain with this block takes a receiver, the AGC of an RTL-SDR, a HackRF or an RSP on LibMiriSDR keeps its gain
+during transmissions (as for ISM and ADS-B). With other radios set the gain by hand if letters are missing or added.
+
 ### Sync
 
 #### Symbol sync (real)  (`symsync`)
@@ -1481,6 +1611,49 @@ parameters (key, default, range).
 | `m` | Depth | 0.80 | 0 .. 10  |
 | `c` | Carrier | 0 | 0 = with carrier (1 + m x), 1 = suppressed (DSB: m x) |
 
+#### Voice modulator (FM, AM, SSB)  (`voicemod`)
+
+- in: audio (real)
+- out: I/Q (I/Q)
+- keywords: voice modulator nfm fm am ssb usb lsb wfm transmit audio speech ctcss pre-emphasis modulator glos mowa nadawanie
+
+| key | parameter | default | range / choices |
+|---|---|---|---|
+| `m` | Mode | 0 | 0 = NFM, 1 = AM, 2 = USB, 3 = LSB, 4 = WFM (mono) |
+| `dev` | Deviation | 2500 Hz | 500 .. 10000 Hz |
+| `wdev` | Deviation (WFM) | 75000 Hz | 10000 .. 75000 Hz |
+| `depth` | Depth | 85 % | 5 .. 100 % |
+| `lo` | Audio from | 300 Hz | 20 .. 1000 Hz |
+| `hi` | Audio to | 3000 Hz | 1000 .. 15000 Hz |
+| `lvl` | Level | 0 | 0 = automatic, 1 = fixed |
+| `emph` | Pre-emphasis | 0 | 0 = on (voice radios), 1 = off |
+| `ctcss` | CTCSS tone (0: none) | 0.0 Hz | 0 .. 254.1 Hz |
+
+#### FM stereo + RDS encoder (MPX)  (`mpx`)
+
+- in: left (real), right (real), RDS text (frames)
+- out: MPX (real)
+- keywords: fm stereo rds encoder mpx multiplex pilot radiotext broadcast transmitter ps koder nadajnik radio samochod
+
+| key | parameter | default | range / choices |
+|---|---|---|---|
+| `st` | Sound | 0 | 0 = stereo, 1 = mono (no pilot) |
+| `lvl` | Level | 0 | 0 = automatic, 1 = fixed |
+| `tau` | Pre-emphasis | 0 | 0 = 50 us (Europe), 1 = 75 us (Americas), 2 = off |
+| `pilot` | Pilot | 9.0 % | 8 .. 10 % |
+| `rds` | RDS | 0 | 0 = on, 1 = off |
+| `ps` | Station name (8 letters) | "ORBITSDR" | text |
+| `psm` | Name shows | 0 | 0 = the station name, 1 = the name, then the text in pieces |
+| `rt` | RadioText (if none is wired) | "" | text |
+| `pi` | PI code (hex) | "30F5" | text |
+| `pty` | Programme type | 10 | 0 .. 31 |
+| `rdsl` | RDS level | 4.0 % | 1 .. 10 % |
+
+Its output is the multiplex at 480 kS/s, 1.0 = the full deviation: an FM modulator with 75000 Hz
+per unit comes after it. The text (the *file name* output of Audio in, or `rt`) goes out as
+RadioText, up to 64 letters. Many radios show only the 8 letters of the station name: *the name, then the
+text in pieces* puts the text there too, a piece every 3 s. Accents are taken off (`ą` -> `a`).
+
 #### Convolutional encoder (K=7, 1/2)  (`convenc`)
 
 - in: bits (symbols)
@@ -1536,6 +1709,23 @@ parameters (key, default, range).
 | `polys` | Polynomials | "0x4F, 0x6D" | text |
 | `order` | Polynomial bit order | 0 | 0 = newest bit = LSB (OrbitSDR, CCSDS 0x4F 0x6D), 1 = newest bit = MSB (GNU Radio, octal 171 133) |
 | `punct` | Puncturing (1 sent, 0 not; empty: none) | "" | text |
+
+#### Morse keyer (text to CW)  (`morsetx`)
+
+- in: frames (text) (frames)
+- out: I/Q (I/Q)
+- keywords: morse cw text message keyer send telegraphy ham transmit beacon alfabet morsa telegrafia wiadomosc tekst nadawanie klucz
+
+| key | parameter | default | range / choices |
+|---|---|---|---|
+| `m` | Message | "CQ CQ TEST" | text |
+| `wpm` | Speed | 20 wpm | 5 .. 50 wpm |
+| `as` | Sent as | 0 | 0 = CW (carrier on / off), 1 = tone, FM, 2 = tone, AM |
+| `tone` | Tone | 700 Hz | -3000 .. 3000 Hz |
+| `link` | Send button | 0 | 0 = sends and transmits, 1 = only sends |
+
+*Message* + **Send**, or a frame at the input (from a script or a decoder), becomes Morse code. *Send button: sends
+and transmits* also arms the chain's HackRF transmitter. Several messages wait in a queue; **Cancel** drops them.
 
 ### Bits
 
@@ -1854,6 +2044,21 @@ parameters (key, default, range).
 | `add` | Bytes after the field = length + | 0 | -1024 .. 1024  |
 | `inc` | Frame from | 0 | 0 = the first byte (with the length), 1 = after the length field |
 | `max` | Longest packet | 255 bytes | 1 .. 65535 bytes |
+
+#### Packet builder (preamble, sync, length)  (`pktbuild`)
+
+- in: frames (frames)
+- out: frames (frames)
+- keywords: packet builder frame preamble sync word length header own protocol transmitter framer wlasny protokol ramka preambula nadajnik
+
+| key | parameter | default | range / choices |
+|---|---|---|---|
+| `pre` | Preamble | 8 bytes | 0 .. 1024 bytes |
+| `preb` | Preamble byte (hex) | "0xAA" | text |
+| `sync` | Sync word (0x.. or bits) | "0x930B51DE" | text |
+| `lsz` | Length field | 0 | 0 = 1 byte, 1 = 2 bytes, big-endian, 2 = 2 bytes, little-endian, 3 = none |
+| `add` | Length = bytes of the frame + | 0 | -1024 .. 1024 |
+| `tail` | Bytes after the end | 1 bytes | 0 .. 1024 bytes |
 
 #### Telemetry fields (decode a frame)  (`fields`)
 
@@ -2278,8 +2483,13 @@ triangle for its own size again. The size is saved in the chain (`"vw"`, `"vh"`)
 | `algo` | Algorithm | 0 | 0 = AES-128 CTR, 1 = AES-256 CTR, 2 = AES-128 ECB, 3 = AES-256 ECB |
 | `key` | Key (hex; 16 or 32 bytes) | 00..0F | text |
 | `nonce` | CTR nonce (hex, 16 bytes) | "0" | text (CTR modes) |
+| `nm` | Nonce (CTR modes) | 0 | 0 = fixed (as above), 1 = encrypt: new for every packet, sent in front, 2 = decrypt: from the packet's front |
 
-CTR en- and decrypts with the same settings; ECB only encrypts whole 16-byte blocks (short data is zero-padded).
+With the fixed nonce CTR en- and decrypts with the same settings, but every packet gets the same key
+stream: two of them XORed show what is in them without the key. For anything but the lab use
+*encrypt: new for every packet* on one side and *decrypt: from the packet's front* on the other
+(8 bytes more per packet). The cipher hides the data; it doesn't prove who sent it, and a
+recorded packet sent again is accepted. ECB only encrypts whole 16-byte blocks (short data is zero-padded).
 
 #### Brute force (XOR key)  (`xorbrute`)
 
@@ -2319,7 +2529,10 @@ Works on the ciphertext frames in the same pipeline, as a lesson in why short ke
 | key | parameter | default | range / choices |
 |---|---|---|---|
 | `start` | Start | 0 | 0 = with the Record button, 1 = at once (headless runs, test vectors) |
-| `path` | File (empty: recordings folder) | "" | text |
+| `to` | Save to | 0 | 0 = recordings folder, 1 = signal bank (for the Signal bank block) |
+| `path` | File (empty: a timestamped name) | "" | text |
+
+Set *Save to* = *signal bank* and the capture lands in the folder the **Signal bank** block plays from, with a timestamped name, ready to replay.
 
 #### Byte file (record)  (`bytesink`)
 
@@ -2331,6 +2544,36 @@ Works on the ciphertext frames in the same pipeline, as a lesson in why short ke
 |---|---|---|---|
 | `start` | Start | 0 | 0 = with the Record button, 1 = at once (headless runs, test vectors) |
 | `path` | File (empty: recordings folder) | "" | text |
+
+#### HackRF transmitter  (`hackrftx`)
+
+- in: I/Q (I/Q)
+- out: none
+- keywords: hackrf transmitter transmit tx ptt radio output on air sink nadajnik nadawanie wysylanie
+
+| key | parameter | default | range / choices |
+|---|---|---|---|
+| `dev` | Radio | 0 | list from the system (saved by name too, as `dev__name`) |
+| `f` | Frequency | 434.5000 MHz | 0.1 .. 6000 MHz |
+| `vga` | TX gain | 0 dB | 0 .. 47 dB |
+| `amp` | Amplifier | 0 | 0 = off, 1 = on (about +11 dB) |
+| `level` | Digital level | -12 dB | -40 .. 0 dB |
+| `keying` | Transmits | 0 | 0 = while TRANSMIT is on, 1 = on demand: only while a signal comes in |
+| `hang` | Off after silence of | 0.50 s | 0.05 .. 10 s |
+| `maxen` | Transmit time limit | 0 | 0 = on (stops after the time below), 1 = OFF - continuous (needs cooling!) |
+| `max` | Stop after | 120 s | 1 .. 3600 s |
+| `duty` | Amp duty guard | 1 | 0 = off, 1 = on |
+| `dutymax` | Amp on-air limit | 180 s | 10 .. 1800 s |
+| `lo` | Carrier leak moved by | 0 kHz | -500 .. 500 kHz |
+| `ppm` | Frequency correction | 0.0 ppm | -100 .. 100 ppm |
+| `id` | Station ID (Morse) | 0 | 0 = off, 1 = before every transmission, 2 = before and after |
+| `call` | Callsign | "" | text |
+| `idm` | ID sent as | 0 | 0 = CW (carrier on / off), 1 = tone, FM, 2 = tone, AM |
+| `tone` | ID tone | 700 Hz | -3000 .. 3000 Hz |
+| `wpm` | ID speed | 20 wpm | 5 .. 50 wpm |
+| `buf` | Buffer (network: more) | 150 ms | 50 .. 1200 ms |
+
+See "Power and not damaging the HackRF" above: the gains are safe to sweep; a proper 50 ohm antenna or a dummy load is what protects the radio. The transmission stops by itself when the transceiver chip reaches 85 C (HackRF Pro with any firmware from USB API 1.09; other models from 1.13). The **amp duty guard** (on by default, *Amp on-air limit* 180 s) adds up how long the amplifier actually transmits, lets it cool while off, and refuses to key up again until it has cooled to half the limit — a backstop on firmware that does not report temperature. It acts only while the amplifier is on; with the amplifier off it never gets in the way.
 
 ### Code
 
@@ -2457,12 +2700,202 @@ A JSON line looks like this:
 
 `text` appears instead of `ax25` for a frame that reads as text.
 
+### Transmitting with a HackRF
+
+Preset *Transmit: voice or a sound file with a HackRF*: **Audio in → Voice modulator → HackRF
+transmitter**. Any other I/Q (the modulators, LoRa, a File source) can go to the transmitter too,
+up to about 1.7 MHz wide.
+
+- **One key per chain.** TRANSMIT on the transmitter, and Talk / Play on Audio in, press the same
+  key: the sound and the radio start together, and the end of a file stops both. *Play button:
+  only plays* separates them: Play plays the file into the chain, TRANSMIT sends whatever the
+  chain makes. With the microphone there is only the one key.
+- Choosing *Sound from: file* opens the system's file window; a click on *File* (or *Open file...*)
+  opens it again. Right-click *File* to type a path. The File source block works the same way.
+- The key is never saved. Opening a chain never transmits.
+- **Power:** starts at the lowest: TX gain 0 dB, amplifier off, digital level -12 dB. Raise
+  the TX gain first and the amplifier last. The digital level is for going lower still, together
+  with an attenuator; far down the HackRF's own carrier leak is as strong as the signal.
+  *Carrier leak moved by* tunes the radio beside the signal, so the leak is not in the
+  middle of it (useful for SSB), but it is then sent on another frequency.
+- **HackRF Pro, transmit light on but no signal:** firmware before 2026.01.3 (USB API 1.10; `hackrf_info` shows
+  it) has settings with which the mixer's synthesiser often doesn't start after some 10 s of rest, and it
+  reports no error. OrbitSDR writes the settings of the newer firmware each time it opens such a radio,
+  for transmitting and receiving. They are gone when the radio loses power; nothing is flashed.
+- **It stops by itself** after *Stop after* (120 s), when the pipeline doesn't run for a second,
+  when the USB fails, and in the HackRF itself when the program is gone. Setting *Transmit time
+  limit* to *OFF - continuous* removes the *Stop after* stop, for a long/24-7 transmission on a
+  rig you have given real cooling; the block then shows a warning, and the die-temperature auto-stop
+  (85 C) still guards against actual overheating. The *Amp duty guard* is a separate switch.
+- **Station ID:** the callsign in Morse code before every transmission (or before and after it),
+  with any chain in front, so also with a protocol of your own. Audio in waits for the end of the
+  ID; what other sources make meanwhile is not sent. *ID sent as*: *CW* is heard in USB
+  (*ID tone* is how far it is beside the frequency, negative for LSB), *tone, FM* and *tone, AM* on
+  radios for those. No identification goes out in the middle of a long transmission, and none at
+  the end when the time limit stops it.
+- **No frequency is refused.** The block only names aviation, satellite navigation and distress channels.
+- **Power and not damaging the HackRF.** A HackRF One / Pro makes only a few milliwatts to about
+  30 mW (roughly -10 to +15 dBm, strongest at the low end, with the amplifier on); it does **not**
+  make 100 mW - for that you need an external power amplifier (and then nothing here protects that
+  amplifier). *TX gain* (0 - 47 dB) and the *Amplifier* (about +11 dB) are inside the chips' rated
+  range and are clamped, so sweeping them does not harm the radio. What does harm it:
+  - **Transmitting into no antenna, or a badly matched one (high SWR).** The reflected power can
+    kill the output stage, especially with the amplifier on. Always connect a proper 50 ohm antenna,
+    or a dummy load / attenuator. The software cannot measure SWR - this is on you.
+  - **External RF or static into the antenna port** (another transmitter nearby, ESD): the front
+    end dies above about +10 dBm in. Don't transmit next to the port; discharge static first.
+  - **Heat** on long continuous transmissions with the amplifier on: give it breaks.
+  What the program does for you: it clamps the gains and the digital level, stops after *Stop after*,
+  stops if the pipeline stalls or the program dies, warns when the amplifier is on (*use an antenna
+  or a 50 ohm load*), and reads the
+  temperature of the transceiver chip and stops at 85 C (HackRF Pro from USB API 1.09, other models from 1.13).
+  The block shows it, and so does the bar at the bottom of the receiver's window (*HackRF 38 C*) while the radio
+  receives or transmits. It is not the temperature of the power amplifier. For that, and where there is no temperature, the **amp duty guard** is the backstop: on by default, it adds up how
+  long the amplifier actually transmits (across repeated keyings), lets it cool while off, stops at the
+  *Amp on-air limit* (180 s), and refuses to key up again until it has cooled to half that. The block's
+  status shows the running total (*amp 40/180 s*). It acts only with the amplifier on; with it off,
+  the time limit and a proper antenna are your safety net. On the amateur bands this is max a few tens
+  of mW; 88 MHz is the broadcast band, not amateur - keep that to the chamber or a dummy load.
+- **Which radio:** *Radio* lists the connected HackRFs by serial number (the list is refreshed every few seconds,
+  not while transmitting). *any HackRF* prefers one that isn't receiving.
+- **Receiving with the same HackRF.** It can't do both at once, so TRANSMIT pauses its reception, transmits,
+  and the receiver goes on where it was, about 0.3 s after the end. A receiver that is stopped frees
+  the HackRF after 2 s.
+- **On demand.** *Transmits: on demand* makes TRANSMIT only arm the block. The radio keys up when a signal
+  comes to its input and goes back to receiving after *Off after silence of*. *Stop after* limits each transmission.
+- Transmitting needs a licence or a band and power free to use, a cable with an attenuator, or a
+  shielded room. That is the operator's responsibility.
+- Voice modulator: the audio is filtered, levelled and limited before modulating, so loud
+  sound doesn't get wider than the channel. Pre-emphasis is what voice radios expect;
+  switch it off for data (AFSK).
+
+**FM stereo with RDS.** Preset *Transmit: music in FM stereo with RDS*: Audio in (*Channels: stereo*)
+→ FM stereo + RDS encoder → FM modulator → HackRF transmitter, for any FM radio. The file's name
+is in RDS. The signal is about 270 kHz wide.
+
+**Capture and replay (signal bank).** Preset *Signal bank: record, replay, switch, delete*: a
+**Channel input** feeds a **Waterfall**, a **Spectrum** and a **WAV file** block set to *Save to =
+signal bank*; press **Record** while the signal is on and the capture joins the bank. The **Signal
+bank** block feeds a **HackRF transmitter**: TRANSMIT sends the chosen recording, STOP ends it.
+Preset *Capture and replay a remote / key fob (433 MHz ISM)* is the same, tuned to 433.92 MHz.
+Replay only your own devices, in a band you may use or a shielded room.
+
+**Relay to another frequency.** Preset *Relay: receive with one radio, transmit live on another
+frequency*: the channel of one receiver → AGC → Gain → HackRF transmitter, whatever the modulation.
+It needs two radios. Keep the frequencies and antennas apart, or the receiver hears its own relay.
+
+**Relay over the internet.** Two presets, one for each computer: *Internet relay 1* receives and sends
+the channel as 48 kS/s 16-bit I/Q from a TCP server (about 1.5 Mbit/s); *Internet relay 2* connects to it and
+transmits. The transmitter's *Buffer* (800 ms there) covers uneven arrival; raise it if the status counts gaps.
+**The link has no password and no encryption.** Don't open the port on a router: use a VPN
+(WireGuard, Tailscale) or `ssh -L 5006:127.0.0.1:5006 user@receiving-computer`.
+
+**Morse: type, send, listen.** Preset 49: write a *Message*, press **Send**. Between messages the same HackRF
+receives and the **Morse decoder** writes down what it hears.
+
+**Automatic answer.** Preset 50: Morse decoder → Script (Lua) → Morse keyer → HackRF transmitter on demand.
+The script answers a message with the word given in its *ARG*. Any decoder that gives frames and any
+modulator can take their places. With a separate receiver the chain hears its own answers: don't
+answer with the word it listens for.
+
+**A packet protocol of your own.** Preset *Transmit: your own packet protocol with a HackRF*
+sends numbered texts, and its lower half receives them with a second receiver; *Lab: your own
+packet protocol* is the same without a radio. On the air:
+
+| Preamble | Sync word | Length | Data | CRC | Tail |
+|---|---|---|---|---|---|
+| `AA` x 8 | `93 0B 51 DE` | 1 byte: data + CRC | the text | CRC-16/CCITT-FALSE, 2 bytes | `AA` |
+
+2-FSK, 4800 Bd, ±2400 Hz, most significant bit first, 1 = the higher frequency.
+
+- Sending: **Message source → CRC (append) → Packet builder → Bytes to bits → Bits to levels →
+  Upsample (repeat) → FM modulator → HackRF transmitter**. Receiving: **Resample → GFSK
+  demodulator → Frame sync → Packets by a length field → CRC (check) → Text display**. What is
+  changed in one half (sync word, CRC, symbol rate) has to be changed in the other.
+- Frames can come from anything: a Script (Lua) with your own header and addresses, AES, Reed-Solomon.
+- The symbol rate is *Bit rate* in Bytes to bits and *Symbol rate* in the demodulator. Upsample
+  times the symbol rate is the sample rate; keep it several times wider than the signal.
+- **Encrypted:** preset *Transmit: your own packets with AES encryption*: a Cipher block before the
+  CRC, another one after it in the receiver. Put your own key into both. Amateur traffic must not be
+  encrypted; the licence-free 433.05 - 434.79 MHz band is another matter.
+- Between packets there is no carrier. Packets made during the Morse ID are not sent.
+- After a sync word, Frame sync takes *Frame length after it* (2048 bits, 0.43 s here) and sees no
+  other packet in that time. For packets closer together set it to your longest one.
+- Many equal bits in a row lose the receiver's clock. Text is fine; for data with long runs of
+  zeros put XOR bytes with a key into both halves.
+
+Headless, `--press` presses a block's button (here TRANSMIT at 1 s; without it nothing is sent):
+
+```
+orbitsdr --run "Transmit: voice" --set 2.src=1 --set 2.path=hello.mp3 --set 4.f=434.5 --press 4.0@1 --seconds 10
+```
+
+### GNSS resilience (jamming and spoofing) - shielded chamber only
+
+GNSS jamming and spoofing on the Baltic are a real, documented problem; OrbitSDR has the blocks to
+study them in a lab. **L1 (1575.42 MHz) is a protected band: transmit only inside an anechoic
+chamber / Faraday cage, at the lowest power, with the amplifier off. Never on an antenna in the
+open.** The presets ship with the HackRF transmitter's *Frequency* set to **434.5 MHz** so the
+chain can be bench-tested in a band you may use; set it to **1575.42** only inside the chamber. The
+frequency lives in the *HackRF transmitter* block (its *Frequency* field; in the preset file the
+`"f"` parameter of the `hackrftx` node).
+
+The presets and the blocks behind them:
+
+- **GNSS geometry & timing from a location (Lua)** - type a location, a Script (Lua) block computes,
+  for a nominal 24-satellite constellation, what each satellite "sends": elevation, azimuth, range,
+  the signal travel time (67-84 ms), the Doppler on L1 (+-4 kHz) and the C/A code phase (0-1023
+  chips). No radio. The interactive version of the spoofing-geometry slide.
+- **GNSS L1 C/A live generator -> HackRF** - the **GNSS L1 C/A generator** block builds the wideband
+  L1 C/A signal for the location live (correct Gold codes, per-satellite code delay and Doppler,
+  summed), no external file. A receiver acquires the satellites from it straight away. A full
+  position *fix* needs valid navigation data (ephemeris): the full-signal generator below, or
+  `gps-sdr-sim`.
+- **GNSS L1 full fix (HackRF, chamber)** - the **GNSS L1 C/A full signal (nav data, fix)** block adds
+  a real 50 bps navigation message (ephemeris) to the C/A, from a self-consistent synthetic 24-SV
+  constellation, so a phone or receiver reads the data and computes an actual **position fix** at the
+  typed location - the "continent next door" demo, self-sufficient (no external file). The nav
+  machinery is ported from `gps-sdr-sim` (MIT). Give a phone 1-3 minutes from a cold start (airplane
+  mode + cleared A-GPS). Chamber only; 434.5 MHz on the bench, 1575.42 MHz only inside the chamber.
+  The ready-made demo **GNSS spoof: continent next door (New York)** has the target already set to
+  Times Square. On the phone turn Wi-Fi and mobile data OFF (airplane mode) and read it in a raw-GNSS
+  app (GPSTest, GNSSLogger, GPS Status) - Google Maps blends Wi-Fi/cell location, so it is a poor
+  judge of a GPS-only spoof.
+- **GNSS satellite list (acquisition)** - the **GNSS satellite list** block acquires the live L1 band
+  (or the generator's output) and lists every satellite it finds (PRN, Doppler, code phase, C/N0) as
+  a bar chart + text. Acquisition only, no fix. Needs an input of ~2 MS/s or more. Preset *GNSS
+  satellite list* pairs it with the spectrum; under a jammer the list empties, from the spoofer a full
+  set appears.
+- **GNSS spoofing / jamming: replay an I/Q file on L1** - plays a `gps-sdr-sim` file through a level
+  slider (show the moment a receiver drops its real fix and jumps to the fake position), and can mix
+  in a **noise** or **Chirp / sweep jammer** for the jamming-vs-spoofing comparison. Make the file
+  outside OrbitSDR:
+
+  ```
+  gps-sdr-sim -e brdc<DDD>0.<YY>n -l 54.5189,18.5305,10 -b 8 -s 2600000 -d 120 -o gdynia.cs8
+  ```
+
+  `-e` a broadcast ephemeris (BRDC, NASA CDDIS), `-l` lat,lon,alt (the target point), `-b 8 -s
+  2600000` = int8 I/Q at 2.6 MS/s for the HackRF. In the File source set *Format* to *I/Q int8 (cs8,
+  HackRF)* and *Sample rate* 2600000.
+
+- **GNSS monitor: watch the L1 band** - a second SDR tuned to L1, spectrum + waterfall + power, to
+  watch the floor rise under jamming and the GPS-like hump appear under spoofing. A real fix / C/N0
+  reading comes from a u-blox module or a phone, not from here.
+
+The **GNSS L1 C/A generator** (`gnsssim`) is a nominal constellation with no ephemeris - for
+acquisition, jamming and structure demos. The **GNSS L1 C/A full signal** (`gnssl1`) adds the real
+navigation message, so it gives an actual fix natively; both use a synthetic constellation (realistic
+geometry and magnitudes, not the real sky at a real time). For a scenario tied to the real sky and
+time, use `gps-sdr-sim` with a broadcast ephemeris. **Gain (dB)** works on I/Q as well as real (a
+clean attenuator / amplifier slider, down to -200 dB = off).
+
 ### Headless: a chain without the window (Raspberry Pi)
 
 ```
 orbitsdr --run CHAIN [--source SPEC] [--freq HZ] [--rate S/s] [--gain DB]
                      [--chan-offset HZ] [--chan-width HZ] [--seconds N] [--fast]
-                     [--set ID.KEY=VALUE ...] [--no-print] [--quiet]
+                     [--set ID.KEY=VALUE ...] [--press ID.BUTTON[@SECONDS] ...] [--no-print] [--quiet]
 ```
 
 - `CHAIN`: a chain file, or the name of a saved chain or a preset.
@@ -2533,7 +2966,7 @@ returns non-zero when anything failed, so it fits a CI job or a script you run b
 The repository's vectors cover the lab presets (AFSK, LoRa, XOR, AES), AX.25 from a recording
 (both by `--source file:` and a File source block), every FEC block (Viterbi K=5 / 7, rate 1/2,
 1/3, punctured 3/4; RS (32,24) and (255,223) against the old CCSDS decoder; BCH (31,21) and
-shortened (63,45); Golay; the interleaver), the GFSK demodulator, the Channel + Resample blocks,
+shortened (63,45); Golay; the interleaver), the GFSK demodulator, packets of one's own (plain and with AES), the FM stereo + RDS encoder, the Channel + Resample blocks,
 the FLL, the equalizer and a subchain. To guard a decoder of your own, record a pass once (WAV
 file block, or SigMF from any program), write a test that expects what it decodes today, and run
 the tests after every change.

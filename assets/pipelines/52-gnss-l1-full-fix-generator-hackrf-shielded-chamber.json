@@ -1,0 +1,21 @@
+{
+  "preset": "GNSS L1 full signal with nav data -> HackRF: a real position FIX (shielded chamber)",
+  "description": "Generates the complete L1 C/A signal for a location live in OrbitSDR - including a real 50 bps GPS navigation message (ephemeris) - so a receiver or phone computes an actual POSITION FIX at that location. Self-sufficient: a synthetic, self-consistent 24-satellite constellation, no external file or tool. For GNSS-resilience lab work in an anechoic chamber / Faraday cage. Default 434.5 MHz for bench tests; set 1575.42 MHz only inside the chamber. Nothing is sent until TRANSMIT.",
+  "name": "GNSS L1 full fix (HackRF, chamber)",
+  "nodes": [
+    {"id": 1, "type": "input", "x": 20, "y": 560},
+    {"id": 2, "type": "gnssl1", "x": 20, "y": 40, "params": {"loc": "54.5189 18.5305 10", "rate": 2600000, "sats": 10, "mask": 5, "tsec": 100000, "level": 0.5}},
+    {"id": 3, "type": "gain", "x": 330, "y": 40, "params": {"db": -6}},
+    {"id": 4, "type": "hackrftx", "x": 600, "y": 40, "params": {"f": 434.5, "vga": 0, "amp": 0, "level": -12, "max": 300}},
+    {"id": 5, "type": "spectrum", "x": 330, "y": 250},
+    {"id": 6, "type": "waterfall", "x": 620, "y": 250},
+    {"id": 7, "type": "comment", "x": 20, "y": 280, "params": {"text": "FULL L1 signal WITH navigation data. Type the target location in the generator (lat lon alt): it builds the C/A codes AND a real 50 bps nav message (ephemeris) for a self-consistent 24-SV constellation, so a receiver reads the data and computes a FIX at that location. No external file or tool. Frequency is in the HackRF transmitter block: 434.5 MHz here for a safe bench test; set 1575.42 (L1) INSIDE the shielded chamber only - L1 is protected.", "w": 300}},
+    {"id": 8, "type": "comment", "x": 330, "y": 470, "params": {"text": "This is the preset to make a phone / u-blox believe it is at the typed location (the 'continent next door' demo). Give it 1-3 minutes from a cold start (airplane mode + clear A-GPS on the phone first). Raise the HackRF TX gain slowly from 0; in a chamber very little is enough. Amplifier OFF, antenna/load connected. The nav message is synthetic (correct parity and ephemeris, verified by decoding + least-squares to the target); for a scenario tied to the real sky/time, gps-sdr-sim with a broadcast ephemeris (preset 40) is the alternative.", "w": 560}}
+  ],
+  "links": [
+    {"from": 2, "out": 0, "to": 3, "in": 0},
+    {"from": 3, "out": 0, "to": 4, "in": 0},
+    {"from": 3, "out": 0, "to": 5, "in": 0},
+    {"from": 3, "out": 0, "to": 6, "in": 0}
+  ]
+}

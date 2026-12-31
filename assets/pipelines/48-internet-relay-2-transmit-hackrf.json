@@ -1,0 +1,20 @@
+{
+  "preset": "Internet relay 2: transmit what comes over the network (HackRF)",
+  "description": "The transmitting end: takes the I/Q from Internet relay 1 on another computer and sends it with a HackRF on any frequency. Nothing is sent until TRANSMIT is pressed",
+  "name": "Internet relay: transmit",
+  "nodes": [
+    {"id": 1, "type": "input", "x": 20, "y": 480},
+    {"id": 2, "type": "tcpsrc", "x": 20, "y": 20, "params": {"host": "127.0.0.1", "port": 5006, "fmt": 1, "rate": 48000}},
+    {"id": 3, "type": "agc", "x": 330, "y": 20, "params": {"tc": 5000}},
+    {"id": 4, "type": "gain", "x": 560, "y": 20, "params": {"db": -12}},
+    {"id": 5, "type": "hackrftx", "x": 800, "y": 20, "params": {"f": 434.5, "vga": 0, "amp": 0, "level": -3, "max": 600, "buf": 800}},
+    {"id": 6, "type": "spectrum", "x": 330, "y": 170},
+    {"id": 7, "type": "comment", "x": 1160, "y": 20, "params": {"text": "# This computer transmits\n- Host: the receiving computer's address (in a VPN), or 127.0.0.1 through ssh\n- Wait for connected, look at the Spectrum, then TRANSMIT\n- Buffer: 800 ms rides out a slow network. Gaps in the transmitter's status? Raise it. It is also the delay"}}
+  ],
+  "links": [
+    {"from": 2, "out": 0, "to": 3, "in": 0},
+    {"from": 3, "out": 0, "to": 4, "in": 0},
+    {"from": 4, "out": 0, "to": 5, "in": 0},
+    {"from": 2, "out": 0, "to": 6, "in": 0}
+  ]
+}

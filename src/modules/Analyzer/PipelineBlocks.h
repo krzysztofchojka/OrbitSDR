@@ -19,7 +19,7 @@
 
 // Automatic gain: the output's average magnitude is 1
 class AgcBlock : public Block {
-    double level = 0.0;
+    double level = 0.0, seen = 0.0;
 public:
     AgcBlock() { type = "agc"; title = "AGC"; category = "I/Q"; ins = {{"in", PT::IQ}}; setOuts({{"out", PT::IQ}});
                  addNum("tc", "Time constant", 20, 0.1, 5000, 1, "ms", 1); }
@@ -32,8 +32,10 @@ public:
         o.iq.reserve(in[0]->iq.size());
         for (CF v : in[0]->iq) {
             const double m = std::abs(v);
-            if (level <= 0.0) level = m + 1e-9;
-            level += a * (m - level);
+            // from the start the mean of what came so far, then the time constant: a slow AGC
+            // doesn't take many times that to come down from the first, tiny samples
+            if (level <= 0.0) seen = 0.0;
+            level += std::max(a, 1.0 / ++seen) * (m - level);
             o.iq.push_back(v / (float)std::max(level, 1e-12));
         }
     }

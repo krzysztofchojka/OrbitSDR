@@ -83,9 +83,11 @@ echo "Compiling with modules: $MODULE_SOURCES"
 . scripts/tetracodec.sh
 # libmirisdr-6 (SDRplay RSPs and clones without the SDRplay API): vendored in deps/libmirisdr-6, compiled once into .cache/
 . scripts/mirisdr.sh
+# libhackrf (HackRF One / Pro): vendored in deps/hackrf, compiled once into .cache/
+. scripts/hackrf.sh
 
-$CXX -std=c++17 -O3 $SDR_FLAGS $RTL433_FLAGS $FT8LIB_FLAGS $DSDCC_FLAGS $TETRA_FLAGS $TETRACODEC_FLAGS $MIRISDR_FLAGS $FINAL_INCLUDES \
-    $SRC_DIR/main.cpp $MODULE_SOURCES $RTL433_LIB $FT8LIB_LIB $DSDCC_LIB $TETRA_LIB $TETRACODEC_LIB $MIRISDR_LIB \
+$CXX -std=c++17 -O3 $SDR_FLAGS $RTL433_FLAGS $FT8LIB_FLAGS $DSDCC_FLAGS $TETRA_FLAGS $TETRACODEC_FLAGS $MIRISDR_FLAGS $HACKRF_FLAGS $FINAL_INCLUDES \
+    $SRC_DIR/main.cpp $MODULE_SOURCES $RTL433_LIB $FT8LIB_LIB $DSDCC_LIB $TETRA_LIB $TETRACODEC_LIB $MIRISDR_LIB $HACKRF_LIB \
     -o $OUT_FILE $FINAL_LIBS $EXTRAS
 
 if [ $? -ne 0 ]; then

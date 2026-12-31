@@ -1,0 +1,21 @@
+{
+  "preset": "GNSS spoof to another continent: a phone in New York (shielded chamber)",
+  "description": "The demo preset: the full L1 signal with navigation data for a location in the Americas (Times Square, New York). A phone or receiver reads the nav message and reports itself on the other side of the Atlantic. Self-sufficient (no external file). For the lab demo in an anechoic chamber / Faraday cage. Default 434.5 MHz for bench tests; set 1575.42 MHz only inside the chamber. Nothing is sent until TRANSMIT.",
+  "name": "GNSS spoof: continent next door (New York)",
+  "nodes": [
+    {"id": 1, "type": "input", "x": 20, "y": 560},
+    {"id": 2, "type": "gnssl1", "x": 20, "y": 40, "params": {"loc": "40.7128 -74.0060 10", "rate": 2600000, "sats": 10, "mask": 5, "tsec": 100000, "level": 0.5}},
+    {"id": 3, "type": "gain", "x": 330, "y": 40, "params": {"db": -6}},
+    {"id": 4, "type": "hackrftx", "x": 600, "y": 40, "params": {"f": 434.5, "vga": 0, "amp": 0, "level": -12, "max": 300}},
+    {"id": 5, "type": "spectrum", "x": 330, "y": 250},
+    {"id": 6, "type": "waterfall", "x": 620, "y": 250},
+    {"id": 7, "type": "comment", "x": 20, "y": 280, "params": {"text": "DEMO: a phone thinks it is in New York. The generator's Location is 40.7128, -74.0060 (Times Square) - change it to any target you like (lat lon alt). It builds the full L1 signal with a real navigation message, so the receiver computes a fix there. Frequency is in the HackRF transmitter block: 434.5 MHz for a safe bench test; set 1575.42 (L1) INSIDE the shielded chamber only.", "w": 300}},
+    {"id": 8, "type": "comment", "x": 330, "y": 470, "params": {"text": "On the phone: airplane mode ON (Wi-Fi + mobile data OFF - otherwise it positions from Wi-Fi/cell, not GPS), clear the A-GPS / location cache, and use a RAW-GNSS app (e.g. GPSTest, GNSSLogger, GPS Status) - not Google Maps, which blends Wi-Fi/cell. Give it 1-3 minutes from a cold start. Raise the HackRF TX gain slowly from 0; in a chamber very little is enough. Amplifier OFF, antenna/load connected.", "w": 560}}
+  ],
+  "links": [
+    {"from": 2, "out": 0, "to": 3, "in": 0},
+    {"from": 3, "out": 0, "to": 4, "in": 0},
+    {"from": 3, "out": 0, "to": 5, "in": 0},
+    {"from": 3, "out": 0, "to": 6, "in": 0}
+  ]
+}

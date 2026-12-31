@@ -1,0 +1,6 @@
+# HackRF Jawbreaker
+SUBSYSTEM=="usb", ATTR{idVendor}=="1d50", ATTR{idProduct}=="604b", MODE:="0666"
+# HackRF One, HackRF Pro
+SUBSYSTEM=="usb", ATTR{idVendor}=="1d50", ATTR{idProduct}=="6089", MODE:="0666"
+# rad1o
+SUBSYSTEM=="usb", ATTR{idVendor}=="1d50", ATTR{idProduct}=="cc15", MODE:="0666"

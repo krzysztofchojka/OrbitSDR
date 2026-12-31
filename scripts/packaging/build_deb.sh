@@ -59,6 +59,12 @@ if [ -f deps/libmirisdr-6/mirisdr.rules ]; then
     cp deps/libmirisdr-6/mirisdr.rules "$PKG/usr/lib/udev/rules.d/60-orbitsdr-mirisdr.rules"
 fi
 
+# --- udev rules: HackRF without root ---
+if [ -f deps/hackrf/hackrf.rules ]; then
+    mkdir -p "$PKG/usr/lib/udev/rules.d"
+    cp deps/hackrf/hackrf.rules "$PKG/usr/lib/udev/rules.d/60-orbitsdr-hackrf.rules"
+fi
+
 # --- license ---
 if [ -f LICENSE ]; then
     cp LICENSE "$PKG/usr/share/doc/orbitsdr/copyright"
@@ -89,7 +95,7 @@ Description: Lightweight multiplatform SDR receiver
  playback, and built-in decoders for APRS, AIS, ACARS, ISM sensors
  (rtl_433), RDS, SSTV and WEFAX.
  .
- Supports RTL-SDR, RTL-TCP, sound card input and SDRplay devices.
+ Supports RTL-SDR, RTL-TCP, HackRF (receive), sound card input and SDRplay devices.
  SDRplay hardware works with the official SDRplay API service from
  https://www.sdrplay.com/api/ or, without it, with the built-in open source
  driver (LibMiriSDR).
