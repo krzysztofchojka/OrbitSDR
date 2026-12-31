@@ -529,7 +529,7 @@ public:
 // FM broadcast's multiplex: L+R, the 19 kHz pilot, L-R on 38 kHz, RDS on 57 kHz.
 // 1.0 = the full deviation (75 kHz), so an FM modulator with 75 kHz per unit comes after it
 class StereoMpx : public Block {
-    static constexpr double FS = 48000.0, OUT = 480000.0;
+    static constexpr double FS = 48000.0, OUTFS = 480000.0;   // OUT is a windows.h macro; do not use it
     PolyResampler inRs, outRs;
     Fir<CF> low;
     SmoothLimiter lim;
@@ -600,10 +600,10 @@ public:
     }
     void process(const std::vector<const Stream*>& in) override {
         Stream& o = out[0];
-        passOn(in[0], o, PT::Real, OUT);
+        passOn(in[0], o, PT::Real, OUTFS);
         if (!in[0] || in[0]->rate <= 0) return;
         if (changed(in[0]->rate)) {
-            inRs.design(in[0]->rate, FS); outRs.design(FS, OUT);
+            inRs.design(in[0]->rate, FS); outRs.design(FS, OUTFS);
             low.set(VoiceMod::lowpass(16000, 3000));   // nothing of the sound at the pilot
             lim.set((size_t)(FS * 0.003));
         }
@@ -644,7 +644,7 @@ public:
             float y = al * (m + d * 2.0f * s * c) + pl * s;
             if (data) y += rl * rds.at((bitCycles + p) / 16.0) * (3.0f * s - 4.0f * s * s * s);   // 57 kHz = the pilot x 3
             o.re.push_back(std::clamp(y, -1.0f, 1.0f));
-            p += 19000.0 / OUT;
+            p += 19000.0 / OUTFS;
             if (p >= 1.0) { p -= 1.0; if (++bitCycles == 16) { bitCycles = 0; if (data) rds.clock(); } }
         }
     }
