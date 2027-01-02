@@ -1,6 +1,7 @@
 #pragma once
 
 #include <vector>
+#include <memory>
 #include <complex>
 #include <cmath>
 #include <algorithm>
@@ -30,6 +31,54 @@ class NarrowChannel {
     int factor = 1;
     std::vector<float> fir;
     std::vector<float> wr, wi;       // history (taps) + the block
+    // Wide channels: the same filter as a multiplication of spectra (overlap-save). A channel
+    // wider than a quarter of the input rate can't be decimated, and 131 to 255 taps for each of
+    // millions of samples a second took a whole core.
+    static constexpr size_t FN = 2048;
+    std::unique_ptr<fastdsp::Fft<float>> ft;
+    std::vector<float> hr, hi;       // the spectrum of the taps (/ FN)
+    std::vector<float> yr, yi;       // the filtered block
+
+    void filterBlock(size_t cnt) {
+        const size_t taps = fir.size(), part = FN - taps + 1;
+        if (!ft) ft = std::make_unique<fastdsp::Fft<float>>(FN);
+        if (hr.empty()) {
+            std::fill(ft->re(), ft->re() + FN, 0.0f);
+            std::fill(ft->im(), ft->im() + FN, 0.0f);
+            std::copy(fir.begin(), fir.end(), ft->re());
+            ft->run();
+            hr.assign(ft->re(), ft->re() + FN);
+            hi.assign(ft->im(), ft->im() + FN);
+            for (size_t k = 0; k < FN; k++) { hr[k] /= (float)FN; hi[k] /= (float)FN; }
+        }
+        yr.resize(cnt); yi.resize(cnt);
+        for (size_t a = 0; a < cnt; a += part) {
+            const size_t m = std::min(part, cnt - a), len = m + taps - 1;
+            {
+                float* re = ft->re();
+                float* im = ft->im();
+                std::copy(wr.data() + a + 1, wr.data() + a + 1 + len, re);
+                std::copy(wi.data() + a + 1, wi.data() + a + 1 + len, im);
+                std::fill(re + len, re + FN, 0.0f);
+                std::fill(im + len, im + FN, 0.0f);
+            }
+            ft->run();
+            {
+                float* FASTDSP_RESTRICT re = ft->re();
+                float* FASTDSP_RESTRICT im = ft->im();
+                const float* FASTDSP_RESTRICT gr = hr.data();
+                const float* FASTDSP_RESTRICT gi = hi.data();
+                for (size_t k = 0; k < FN; k++) {   // re and im swapped: the next transform is then the inverse one
+                    const float pr = re[k] * gr[k] - im[k] * gi[k], pi = re[k] * gi[k] + im[k] * gr[k];
+                    re[k] = pi;
+                    im[k] = pr;
+                }
+            }
+            ft->run();
+            std::copy(ft->im() + taps - 1, ft->im() + taps - 1 + m, yr.data() + a);
+            std::copy(ft->re() + taps - 1, ft->re() + taps - 1 + m, yi.data() + a);
+        }
+    }
     double phase = 0.0;      // resampler position between `prev` and `cur` (0..1)
     double step = 1.0;       // input samples per output sample
     C prev = C(0.0, 0.0);
@@ -57,6 +106,7 @@ class NarrowChannel {
             sum += h[i];
         }
         fir.resize(taps);
+        hr.clear();
         for (int i = 0; i < taps; i++) fir[i] = (float)(h[i] / sum);
         wr.assign(taps, 0.0f);
         wi.assign(taps, 0.0f);
@@ -103,8 +153,12 @@ public:
         wr.resize(taps + cnt); wi.resize(taps + cnt);
         std::copy(stage.outR(), stage.outR() + cnt, wr.begin() + taps);
         std::copy(stage.outI(), stage.outI() + cnt, wi.begin() + taps);
+        // worth it when the block is long and many of its samples need the filter (two for an output)
+        const bool byFft = cnt >= FN && (double)taps * std::min(1.0, 2.0 / step) > 40.0;
+        if (byFft) filterBlock(cnt);
         for (size_t i = 0; i < cnt; i++) {
             auto filter = [&]() {   // the newest sample is i; the taps are symmetric
+                if (byFft) return C(yr[i], yi[i]);
                 return C(fastdsp::dot(wr.data() + i + 1, fir.data(), taps), fastdsp::dot(wi.data() + i + 1, fir.data(), taps));
             };
             if (!havePrev) { prev = filter(); havePrev = true; continue; }
