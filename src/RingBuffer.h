@@ -52,7 +52,9 @@ public:
     }
 
     // Returns the actual number of items read
-    size_t pop(T* out, size_t count) {
+    // (U: what the reader works with, e.g. complex<double> out of a buffer of complex<float>)
+    template <typename U>
+    size_t pop(U* out, size_t count) {
         std::lock_guard<std::mutex> lock(mtx);
         const size_t toRead = std::min(count, size);
         if (toRead == 0) return 0;
@@ -65,6 +67,15 @@ public:
         tail = (tail + toRead) % capacity;
         size -= toRead;
         return toRead;
+    }
+
+    // Another length (while nobody reads or writes); what it held is gone
+    void setCapacity(size_t cap) {
+        std::lock_guard<std::mutex> lock(mtx);
+        capacity = cap > 0 ? cap : 1;
+        if (buffer.size() != capacity) { buffer.assign(capacity, T()); buffer.shrink_to_fit(); }
+        head = tail = size = 0;
+        dropped = 0;
     }
 
     void clear() {

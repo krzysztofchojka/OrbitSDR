@@ -4,44 +4,23 @@
 #include <complex>
 #include <cmath>
 #include <algorithm>
+#include "FastDsp.h"
 
 using Complex = std::complex<double>;
 const double PI = 3.14159265358979323846;
 
-// Fast Fourier Transform (Iterative, In-place)
+// Fast Fourier Transform (forward, not scaled, in place), see fastdsp::Fft
 // NOTE: The size of vector 'a' must be a power of 2!
 inline void fft(std::vector<Complex>& a) {
-    size_t n = a.size();
+    const size_t n = a.size();
     if (n <= 1) return;
-
-    // Bit-reversal permutation
-    for (size_t i = 1, j = 0; i < n; i++) {
-        size_t bit = n >> 1;
-        for (; j & bit; bit >>= 1) {
-            j ^= bit;
-        }
-        j ^= bit;
-        if (i < j) {
-            std::swap(a[i], a[j]);
-        }
-    }
-
-    // Iterative FFT computation (Cooley-Tukey algorithm)
-    for (size_t len = 2; len <= n; len <<= 1) {
-        double angle = -2.0 * PI / len;
-        Complex wlen(std::cos(angle), std::sin(angle)); // Compute trigonometry only once per layer
-        
-        for (size_t i = 0; i < n; i += len) {
-            Complex w(1.0, 0.0);
-            for (size_t j = 0; j < len / 2; j++) {
-                Complex u = a[i + j];
-                Complex v = a[i + j + len / 2] * w;
-                a[i + j] = u + v;
-                a[i + j + len / 2] = u - v;
-                w *= wlen; // Complex multiplication is significantly faster than std::polar
-            }
-        }
-    }
+    auto& f = fastdsp::Fft<double>::plan(n);
+    double* re = f.re();
+    double* im = f.im();
+    for (size_t i = 0; i < n; i++) { re[i] = a[i].real(); im[i] = a[i].imag(); }
+    f.run();
+    re = f.re(); im = f.im();   // (the buffers swap places)
+    for (size_t i = 0; i < n; i++) a[i] = Complex(re[i], im[i]);
 }
 
 // Generate Hanning window
@@ -115,15 +94,15 @@ public:
 
 class DecimatingFIR {
     std::vector<float> taps;
-    std::vector<Complex> buffer;
-    int bufIdx = 0;
+    std::vector<std::complex<float>> buffer;   // every sample twice, so the history is always in one piece
+    size_t bufIdx = 0;
 
 public:
     void configure(float cutoffHz, float sampleRate, int numTaps = 101) {
         if (sampleRate <= 0) return;
         if (numTaps % 2 == 0) numTaps++; // The filter length must be odd
         taps.resize(numTaps);
-        buffer.assign(numTaps, {0,0});
+        buffer.assign((size_t)numTaps * 2, {0,0});
         bufIdx = 0;
 
         float fc = cutoffHz / sampleRate;
@@ -144,27 +123,21 @@ public:
     }
 
     inline void push(Complex in) {
-        buffer[bufIdx] = in;
-        bufIdx = (bufIdx + 1) % buffer.size();
+        const size_t n = taps.size();
+        if (n == 0) return;
+        buffer[bufIdx] = buffer[bufIdx + n] = std::complex<float>((float)in.real(), (float)in.imag());
+        if (++bufIdx == n) bufIdx = 0;
     }
 
+    // (the taps are symmetric: oldest to newest is the same as newest to oldest)
     inline Complex compute() {
         if (taps.empty()) return {0,0};
-        Complex out = {0,0};
-        int numTaps = taps.size();
-        int idx = bufIdx - 1;
-        if (idx < 0) idx += numTaps;
-
-        for (int i = 0; i < numTaps; i++) {
-            out += buffer[idx] * (double)taps[i];
-            idx--;
-            if (idx < 0) idx += numTaps;
-        }
-        return out;
+        const std::complex<float> y = fastdsp::dot(&buffer[bufIdx], taps.data(), taps.size());
+        return Complex(y.real(), y.imag());
     }
 
     void reset() {
-        std::fill(buffer.begin(), buffer.end(), Complex(0,0));
+        std::fill(buffer.begin(), buffer.end(), std::complex<float>(0,0));
         bufIdx = 0;
     }
 };

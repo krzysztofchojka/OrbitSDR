@@ -4,14 +4,20 @@
 #include "DSP.h"
 #include "Globals.h"
 #include "Utils.h"
+#include "modules/Core/FastStage.h"
 
 class InspectorDSP {
-    Complex ncoPhase = {1.0, 0.0};
-    Complex ncoStep = {1.0, 0.0};
+    faststage::MixerF mixer;
+    std::vector<float> mixR, mixI;
     std::vector<Complex> buffer;
     std::vector<double> windowFunc;
-    Complex decimSum = {0,0};
-    int decimCount = 0;
+    float sumR = 0.0f, sumI = 0.0f;
+    int decimCount = 0, lastDecim = 0;
+    // The screen shows one row per frame at most, so a new spectrum is worth computing 60 times a
+    // second. (It was computed for every 512 channel samples: 20 000 times a second on a channel
+    // as wide as a 10 MS/s band, which took a whole core and made the audio stutter.)
+    size_t skip = 0;              // input samples left out until the next spectrum
+    static constexpr double ROWS_PER_SEC = 60.0;
     const int INSPECTOR_FFT_SIZE = 512;
 
 public:
@@ -32,26 +38,35 @@ public:
         if (shared.mode == Mode::USB) ssbTuneOffset += shared.bandwidth / 2.0;
         else if (shared.mode == Mode::LSB) ssbTuneOffset -= shared.bandwidth / 2.0;
 
-        double angle = -2.0 * PI * (ssbTuneOffset / sampleRate);
-        ncoStep = std::polar(1.0, angle);
+        mixer.configure(sampleRate, ssbTuneOffset);
+        if (decimation != lastDecim) { lastDecim = decimation; buffer.clear(); sumR = sumI = 0.0f; decimCount = 0; }
 
-        for (const auto& s : rawIQ) {
-            Complex mixed = s * ncoPhase;
-            ncoPhase *= ncoStep;
-            if (std::abs(ncoPhase.real()) > 2.0) ncoPhase /= std::abs(ncoPhase);
-            decimSum += mixed; decimCount++;
-
-            if (decimCount >= decimation) {
-                Complex outSample = decimSum / (double)decimCount;
-                decimSum = {0,0}; decimCount = 0;
-                buffer.push_back(outSample);
-
-                if (buffer.size() >= INSPECTOR_FFT_SIZE) {
-                    performFFT(shared);
-                    buffer.clear();
-                    double m = std::abs(ncoPhase);
-                    ncoPhase /= m;
-                }
+        const size_t perRow = (size_t)(sampleRate / ROWS_PER_SEC);
+        const size_t used = (size_t)INSPECTOR_FFT_SIZE * decimation;   // input samples of one spectrum
+        size_t i = 0;
+        const size_t n = rawIQ.size();
+        while (i < n) {
+            if (skip > 0) { const size_t k = std::min(skip, n - i); skip -= k; i += k; continue; }
+            // at most up to the end of this spectrum
+            const size_t left = used - (buffer.size() * (size_t)decimation + (size_t)decimCount);
+            const size_t m = std::min(left, n - i);
+            mixR.resize(m); mixI.resize(m);
+            mixer.process(rawIQ.data() + i, m, mixR.data(), mixI.data());
+            i += m;
+            for (size_t k = 0; k < m;) {
+                const size_t c = std::min((size_t)(decimation - decimCount), m - k);
+                sumR += fastdsp::sum(mixR.data() + k, c);
+                sumI += fastdsp::sum(mixI.data() + k, c);
+                k += c;
+                decimCount += (int)c;
+                if (decimCount < decimation) break;
+                buffer.emplace_back(sumR / (double)decimation, sumI / (double)decimation);
+                sumR = sumI = 0.0f; decimCount = 0;
+            }
+            if (buffer.size() >= (size_t)INSPECTOR_FFT_SIZE) {
+                performFFT(shared);
+                buffer.clear();
+                if (perRow > used) skip = perRow - used;
             }
         }
     }

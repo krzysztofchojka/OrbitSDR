@@ -417,6 +417,9 @@ int main(int argc, char** argv) {
         rx->sd.visible = false;
         rx->sd.audioOut = true;          // its speaker button on the tab (on by default)
         rx->sd.audioStream = rx->id;     // its own stream in the speaker's mix
+        // 80 ms wait in the buffer before it plays: what a radio, the USB and a busy computer are late by.
+        // (Without them a receiver played with an empty buffer, and every block that was late was a click.)
+        audio.setPrebuffer(rx->sd.audioStream, 0.08);
         audio.setDevice(rx->sd.audioStream, 0);
         rx->dsp = std::thread(dspWorker, std::ref(rx->running), std::ref(rx->sd), std::ref(audio));
         receivers.push_back(std::move(r));
@@ -2605,7 +2608,16 @@ int main(int argc, char** argv) {
         if (sh >= 0 && sh < (int)tabsNow.size()) { pipeUid = tabsNow[sh]->uid; pipeShown = true; }
     }
 
+    // 60 frames a second while the mouse or the keyboard is used, 30 otherwise: that is how often
+    // the waterfall gets a new row, and drawing takes a good part of the processor time.
+    sf::Clock lastInput;
+    bool fullSpeed = true;
+
     while (window.isOpen()) {
+        {
+            const bool want = lastInput.getElapsedTime().asSeconds() < 1.0f;
+            if (want != fullSpeed) { fullSpeed = want; window.setFramerateLimit(want ? 60 : 30); }
+        }
         // receiver tab actions from the last frame's clicks (done here, before anything of
         // this frame looks at `cur`)
         if (rxAction.kind != 0) {
@@ -3061,6 +3073,7 @@ int main(int argc, char** argv) {
             return window.pollEvent();
         };
         while (const std::optional<sf::Event> ev = nextEvent()) {
+            lastInput.restart();
             if (ev->is<sf::Event::Closed>()) window.close();
             if (ev->is<sf::Event::FocusGained>()) scaleRecheckFocus = true;
 

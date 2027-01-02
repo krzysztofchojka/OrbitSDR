@@ -1308,10 +1308,12 @@ public:
         if (!in[0]) return;
         rate = in[0]->rate;
         const size_t sz = in[0]->size();
+        const bool isIQ = in[0]->type == PT::IQ, isRe = in[0]->type == PT::Real;
         for (size_t i = 0; i < sz; i++) {
-            const double v = in[0]->type == PT::IQ ? std::abs(in[0]->iq[i]) : (in[0]->type == PT::Real ? in[0]->re[i] : 0.0);
-            acc += v; acc2 += v * v; pk = std::max(pk, std::fabs(v)); n++;
+            const double v = isIQ ? std::sqrt(std::norm(in[0]->iq[i])) : (isRe ? in[0]->re[i] : 0.0f);
+            acc += v; acc2 += v * v; pk = std::max(pk, std::fabs(v));
         }
+        n += sz;
         count += (long long)sz;
         tAcc += tick;
         if (tAcc < num("avg")) return;
@@ -1330,8 +1332,8 @@ public:
 class WaterfallBlock : public Block {
     // Each line on screen is the power of all the FFTs in 1/speed seconds (averaged, or the
     // strongest of them: a short burst stays visible when the waterfall moves slowly)
-    std::vector<Complex> buf; std::vector<std::vector<float>> rows; bool iq = true; double rate = 0;
-    std::vector<double> acc; size_t accFfts = 0, accSamples = 0, N = 512; std::vector<double> win;
+    size_t fill = 0; std::unique_ptr<fastdsp::Fft<float>> ft; std::deque<std::vector<float>> rows; bool iq = true; double rate = 0;
+    std::vector<double> acc; size_t accFfts = 0, accSamples = 0, N = 512; std::vector<float> win;
     std::unique_ptr<sf::Texture> texp;   // lazy: constructing one opens a GL context (X11 on Linux), so headless runs must never make one
     sf::Texture& tex() { if (!texp) texp = std::make_unique<sf::Texture>(); return *texp; }
     bool dirty = true;
@@ -1355,19 +1357,29 @@ public:
         if (!in[0] || in[0]->rate <= 0) return;
         const size_t n = (size_t)256 << choice("fft");
         if (in[0]->rate != rate || n != N || win.size() != n) {   // a new FFT size or rate: start over
-            N = n; buf.clear(); rows.clear(); acc.assign(N, 0.0); accFfts = accSamples = 0;
-            win.resize(N); for (size_t k = 0; k < N; k++) win[k] = 0.5 - 0.5 * std::cos(2 * PI_D * k / (N - 1));
+            N = n; fill = 0; ft = std::make_unique<fastdsp::Fft<float>>(N); rows.clear(); acc.assign(N, 0.0); accFfts = accSamples = 0;
+            win.resize(N); for (size_t k = 0; k < N; k++) win[k] = (float)(0.5 - 0.5 * std::cos(2 * PI_D * k / (N - 1)));
         }
         iq = in[0]->type == PT::IQ; rate = in[0]->rate;
         const double perLine = num("speed") > 0 ? rate / num("speed") : 0.0;   // samples in one line
         const bool peak = choice("comb") == 1;
-        for (size_t i = 0; i < in[0]->size(); i++) {
-            buf.emplace_back(iq ? Complex(in[0]->iq[i].real(), in[0]->iq[i].imag()) : Complex(in[0]->re[i], 0));
-            if (buf.size() < N) continue;
-            for (size_t k = 0; k < N; k++) buf[k] *= win[k];
-            fft(buf);
-            for (size_t k = 0; k < N; k++) { const double p = std::norm(buf[k]); acc[k] = peak ? std::max(acc[k], p) : acc[k] + p; }
-            accFfts++; accSamples += N; buf.clear();
+        const size_t total = in[0]->size();
+        for (size_t i = 0; i < total;) {
+            const size_t m = std::min(total - i, N - fill);
+            float* re = ft->re() + fill;
+            float* im = ft->im() + fill;
+            const float* w = win.data() + fill;
+            if (iq) { const CF* x = in[0]->iq.data() + i; for (size_t k = 0; k < m; k++) { re[k] = x[k].real() * w[k]; im[k] = x[k].imag() * w[k]; } }
+            else { const float* x = in[0]->re.data() + i; for (size_t k = 0; k < m; k++) { re[k] = x[k] * w[k]; im[k] = 0.0f; } }
+            i += m; fill += m;
+            if (fill < N) break;
+            fill = 0;
+            ft->run();
+            const float* r = ft->re();
+            const float* q = ft->im();
+            if (peak) for (size_t k = 0; k < N; k++) acc[k] = std::max(acc[k], (double)(r[k] * r[k] + q[k] * q[k]));
+            else for (size_t k = 0; k < N; k++) acc[k] += (double)(r[k] * r[k] + q[k] * q[k]);
+            accFfts++; accSamples += N;
             if ((double)accSamples < perLine) continue;
             // at most 1024 columns: wider FFTs keep the strongest bin of each group (a narrow carrier stays)
             std::vector<float> row;
@@ -1379,7 +1391,7 @@ public:
                 row.push_back((float)(10 * std::log10(m / div + 1e-20)));
             }
             rows.push_back(std::move(row));
-            while (rows.size() > histRows()) rows.erase(rows.begin());
+            while (rows.size() > histRows()) rows.pop_front();
             std::fill(acc.begin(), acc.end(), 0.0); accFfts = accSamples = 0; dirty = true;
         }
     }

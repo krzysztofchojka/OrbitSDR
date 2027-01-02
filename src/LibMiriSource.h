@@ -61,9 +61,8 @@ class LibMiriSource : public IQSource {
     std::thread control, streamThread;
 
     // --- the stream ---
-    RingBuffer<Complex> ringBuffer;
-    IQDecimator decimator;            // stream callback only, reset while nothing streams
-    std::vector<Complex> cbBuf;
+    IQRing ringBuffer;
+    faststage::DecimatorIQ decimator;            // stream callback only, reset while nothing streams
     SoftGainAgc agc;   // the chips have none: around -28 dBFS (14 bits: plenty above the quantisation noise)
     double sampleRate = 2000000.0, hwSampleRate = 2000000.0;
     uint32_t hwRateWanted = 2000000;
@@ -119,11 +118,8 @@ class LibMiriSource : public IQSource {
             }
         } else self->samplesSinceRequest = 0.0;
 
-        auto& buf = self->cbBuf;
-        buf.resize(count);
-        for (size_t i = 0; i < count; i++) buf[i] = Complex(iq[2 * i], iq[2 * i + 1]);
         size_t outCount = 0;
-        const Complex* out = self->decimator.process(buf.data(), count, outCount);
+        const std::complex<float>* out = self->decimator.process((const std::complex<float>*)data, count, outCount);
         if (outCount > 0) self->ringBuffer.push(out, outCount);
     }
 
@@ -337,7 +333,7 @@ class LibMiriSource : public IQSource {
     }
 
 public:
-    LibMiriSource() : ringBuffer(8 * 1024 * 1024) {}
+    LibMiriSource() : ringBuffer(1) {}
     ~LibMiriSource() { close(); }
 
     // Only looks at the USB: opens no receiver, so one in use (here, or through the SDRplay API) isn't disturbed
@@ -371,6 +367,7 @@ public:
         if (!openRetry()) return false;
         readFeatures();
         sampleRate = hwSampleRate / decimator.getFactor();
+        ringBuffer.setCapacity(iqRingSize(sampleRate));
         want = Settings();
         want.freq = requestedRf;
         quit = false;
@@ -400,7 +397,8 @@ public:
         request([&] { wantRunning = false; });
     }
 
-    int read(Complex* buffer, int count) override { return ringBuffer.pop(buffer, count); }
+    int read(Complex* buffer, int count) override { return (int)ringBuffer.pop(buffer, count); }
+    long long availableSamples() override { return (long long)ringBuffer.available(); }
     double getSampleRate() override { return sampleRate; }
     long long droppedSamples() override { return dropped; }
     bool isHardware() override { return true; }

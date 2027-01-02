@@ -113,7 +113,9 @@ class RDSDecoder {
     // --- 4. Biphase correlator + timing ---
     C histBuf[SPB * 2] = {};      // last 32 resampled samples (ring)
     int histPos = 0;
-    std::vector<C> mfHist;         // recent correlator outputs (ring of 8)
+    std::vector<C> mfHist;         // recent correlator outputs (ring of 16)
+    double energyOn = 0.0, energyOff = 0.0;   // average power at the strobe and half a bit away from it
+    int energyBits = 0;
     int mfPos = 0;
     double bitPhase = 0.0;
     C prevSymbol = C(0.0, 0.0);
@@ -488,6 +490,22 @@ class RDSDecoder {
         double err = el / norm;
         bitPhase -= 0.2 * err;
 
+        // The gate can also settle half a bit off, on the edge between two bits, and stay there:
+        // which one depends on the moment the reception began. The correlator has only half
+        // the power there (two different bits cancel), so the stronger place is the right one.
+        if (!synced) {
+            constexpr double AVG = 1.0 / 128.0;
+            energyOn += AVG * (std::norm(center) - energyOn);
+            energyOff += AVG * (std::norm(mfHist[(mfPos - 3 - SPB / 2 + 2 * n) % n]) - energyOff);
+            if (++energyBits >= 256 && energyOff > 1.3 * energyOn) {
+                bitPhase += SPB / 2;
+                energyOn = energyOff = 0.0;
+                energyBits = 0;
+                havePrevSymbol = false;
+                return;
+            }
+        }
+
         if (havePrevSymbol) {
             // Differential decoding: a phase reversal between bits means "1"
             double d = (center * std::conj(prevSymbol)).real();
@@ -499,7 +517,7 @@ class RDSDecoder {
 
 public:
     RDSDecoder() {
-        mfHist.assign(8, C(0.0, 0.0));
+        mfHist.assign(16, C(0.0, 0.0));
         buildBurstTable();
         clearStationData();
     }
@@ -531,6 +549,7 @@ public:
         histPos = 0;
         std::fill(mfHist.begin(), mfHist.end(), C(0.0, 0.0));
         mfPos = 0; bitPhase = 0.0; havePrevSymbol = false; sampleCount = 0;
+        energyOn = energyOff = 0.0; energyBits = 0;
         shiftReg = 0; bitCounter = 0; blockBitCount = 0; expectedBlock = 0;
         loseSync();
         clearStationData();

@@ -234,6 +234,13 @@ public:
         mix.configure(fs, centre);
         return true;
     }
+    // The same with the decimation given (a power of two) and the centre exactly as asked for
+    void configureFactor(double sampleRate, double centreHz, int f) {
+        if (f != factor || stages.empty() != (f <= 1)) buildStages(f);
+        fs = sampleRate;
+        centre = centreHz;
+        mix.configure(fs, centre);
+    }
     double outputRate() const { return fs / factor; }
     double centreHz() const { return centre; }
     int decimation() const { return factor; }
@@ -258,6 +265,46 @@ public:
         outC.resize(oN);
         for (size_t i = 0; i < oN; i++) outC[i] = std::complex<double>(oR[i], oI[i]);
         return outC.data();
+    }
+};
+
+// Software decimation of a radio's samples (see Decimator.h: the same filters), for the sources:
+// interleaved complex<float> in and out.
+class DecimatorIQ {
+    using CF = std::complex<float>;
+    std::vector<HalfbandF> stages;
+    std::vector<float> ar, ai, br, bi;
+    std::vector<CF> out;
+    int factor = 1;
+public:
+    // rounded down to a power of two; 1 = no decimation
+    void setFactor(int f) {
+        stages.clear();
+        factor = 1;
+        int n = 0;
+        while (factor * 2 <= f) { factor *= 2; n++; }
+        for (int s = 0; s < n; s++) stages.emplace_back(s == n - 1 ? 63 : 23);
+    }
+    int getFactor() const { return factor; }
+    void reset() { for (auto& s : stages) s.reset(); }
+
+    // The output is valid until the next call; with factor 1 it is the input
+    const CF* process(const CF* in, size_t n, size_t& outCount) {
+        if (stages.empty()) { outCount = n; return in; }
+        const float* p = reinterpret_cast<const float*>(in);
+        ar.resize(n); ai.resize(n);
+        FASTSTAGE_VECTORIZE
+        for (size_t i = 0; i < n; i++) { ar[i] = p[2 * i]; ai[i] = p[2 * i + 1]; }
+        for (auto& st : stages) {
+            br.clear(); bi.clear();
+            st.process(ar.data(), ai.data(), ar.size(), br, bi);
+            ar.swap(br); ai.swap(bi);
+        }
+        out.resize(ar.size());
+        float* o = reinterpret_cast<float*>(out.data());
+        for (size_t i = 0; i < ar.size(); i++) { o[2 * i] = ar[i]; o[2 * i + 1] = ai[i]; }
+        outCount = out.size();
+        return out.data();
     }
 };
 

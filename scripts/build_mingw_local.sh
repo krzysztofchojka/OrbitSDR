@@ -66,7 +66,7 @@ echo "------------------------------------------"
 # Icon + version information (an exe without them looks anonymous to antivirus heuristics)
 windres -I assets assets/resource.rc -O coff -o "$BUILD_DIR/resource.res" || exit 1
 
-g++ -std=c++17 -O3 \
+g++ -std=c++17 -O3 -fno-math-errno -fno-trapping-math \
     -DENABLE_SDRPLAY \
     -D_USE_MATH_DEFINES \
     $RTL433_FLAGS \

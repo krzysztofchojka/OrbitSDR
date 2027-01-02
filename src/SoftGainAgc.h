@@ -28,10 +28,19 @@ public:
 
     // interleaved I/Q, full scale 1.0
     void analyse(const float* iq, size_t values, double rate, bool enabled) {
-        for (size_t i = 0; i < values; i++) {
-            const float v = iq[i];
-            if (v >= clip || v <= -clip) clipped++;
-            sum += (double)v * v;
+        constexpr size_t PART = 4096;
+        for (size_t a = 0; a < values; a += PART) {
+            const float* p = iq + a;
+            const size_t m = std::min(PART, values - a);
+            float s[8] = {};
+            int c = 0;
+            size_t i = 0;
+            for (; i + 8 <= m; i += 8) for (size_t j = 0; j < 8; j++) s[j] += p[i + j] * p[i + j];
+            for (; i < m; i++) s[0] += p[i] * p[i];
+            const float lim = clip;
+            for (size_t k = 0; k < m; k++) c += (p[k] >= lim) | (p[k] <= -lim);
+            for (float v : s) sum += v;
+            clipped += (size_t)c;
         }
         n += values;
         if ((double)n < rate * 2.0 * 0.05) return;

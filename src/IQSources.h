@@ -15,6 +15,7 @@
 #include <sstream>
 #include "RingBuffer.h"
 #include "Decimator.h"
+#include "modules/Core/FastStage.h"
 #include "SoftGainAgc.h"
 #include "NativeDialogs.h" 
 
@@ -51,6 +52,12 @@ inline const std::vector<std::string> SDRPLAY_SAMPLE_RATES_TXT = {
     "2.0 MSps", "4.0 MSps", "6.0 MSps", "8.0 MSps", "10.0 MSps",
     "1.0 MSps (decim)", "500 kSps (decim)", "250 kSps (decim)", "125 kSps (decim)"
 };
+
+// The samples wait for the DSP thread as complex<float>: half the memory of Complex, and more
+// precise than any of the radios. Two seconds fit, at most 64 MB (a receiver further behind
+// than that only gets later and later; the oldest samples go).
+using IQRing = RingBuffer<std::complex<float>>;
+inline size_t iqRingSize(double sampleRate) { return (size_t)std::clamp(sampleRate * 2.0, 262144.0, 8388608.0); }
 
 struct SDRDeviceItem {
     std::string name;
@@ -95,6 +102,8 @@ public:
     // Files only: the path and the length of the recording (0 = not a file)
     virtual std::string getFilePath() { return ""; }
     virtual double getDurationSec() { return 0.0; }
+    // Radios: samples waiting to be read (-1 = not known)
+    virtual long long availableSamples() { return -1; }
     virtual long long droppedSamples() { return 0; }   // samples the radio lost (gaps in its stream), if it can tell
 
     // Current gain chosen by the software AGC in dB, or a negative value if not available
@@ -381,15 +390,37 @@ public:
 
     // Looks at a buffer of interleaved 8-bit I/Q bytes. Returns true when the gain should change.
     bool analyse(const uint8_t* b, size_t n) {
-        if (n == 0) return false;
-        size_t clipped = 0;
+        Tally t;
+        t.add(b, n);
+        return judge(t);
+    }
+
+    // Levels of any number of bytes
+    struct Tally {
+        size_t n = 0, clipped = 0;
         double sum = 0.0;
-        for (size_t i = 0; i < n; i++) {
-            const uint8_t v = b[i];
-            if (v <= 1 || v >= 254) clipped++;
-            const double x = (v - 127.5) / 127.5;
-            sum += x * x;
+        void add(const uint8_t* b, size_t count) {
+            constexpr size_t PART = 32768;                     // the integer sums can't overflow
+            for (size_t a = 0; a < count; a += PART) {
+                const size_t m = std::min(PART, count - a);
+                uint32_t sq = 0, clip = 0;
+                for (size_t i = 0; i < m; i++) {
+                    const int v = b[a + i], x = 2 * v - 255;   // (v - 127.5) * 2
+                    sq += (uint32_t)(x * x);
+                    clip += (uint32_t)((v <= 1) | (v >= 254));
+                }
+                sum += sq / (255.0 * 255.0);
+                clipped += clip;
+            }
+            n += count;
         }
+    };
+
+    // True when the gain should change
+    bool judge(const Tally& t) {
+        const size_t n = t.n, clipped = t.clipped;
+        const double sum = t.sum;
+        if (n == 0) return false;
         const float clipFrac = (float)clipped / (float)n;
         const float rms = (float)std::sqrt(sum / n);
         overload = 0.7f * overload.load() + 0.3f * clipFrac;
@@ -430,12 +461,12 @@ private:
 // --- RTL-SDR SOURCE ---
 class RtlSdrSource : public IQSource {
     rtlsdr_dev_t* dev = nullptr;
-    std::thread worker;
+    std::thread worker, stream;
     std::atomic<bool> running {false};
-    RingBuffer<Complex> ringBuffer;
+    IQRing ringBuffer;
     uint32_t sampleRate = 2048000;   // sample rate seen by the app (after decimation)
     uint32_t hwSampleRate = 2048000; // sample rate set on the radio
-    IQDecimator decimator;           // used only by the worker thread
+    faststage::DecimatorIQ decimator;   // used only by the stream thread
     
     // Atomics let the UI post requests safely,
     // and the worker applies them at a safe moment.
@@ -447,13 +478,34 @@ class RtlSdrSource : public IQSource {
     
     std::mutex hwMtx; // Only guards the 'dev' pointer during open/close
     std::vector<int> availableGains;
-    RtlSoftAgc agc;   // used only by the worker thread (its atomics are read by the UI)
+    RtlSoftAgc agc;   // under agcMtx (its atomics are read by the UI)
 
-    // USB read buffer (a multiple of 16k is optimal for RTL)
-    static const int USB_BUFFER_SIZE = 16 * 16384; 
+    std::mutex agcMtx;
+    RtlSoftAgc::Tally agcTally;              // stream thread
+    std::vector<std::complex<float>> conv;   // stream thread
+    std::condition_variable ctlCv;           // wakes the worker for a request
+    std::mutex ctlMtx;
+    std::atomic<int> agcGain {-1};           // a new gain from the AGC, in 0.1 dB (-1 = none)
+    std::atomic<int> discard {0};            // buffers to throw away (begun before a retune)
+    std::atomic<long long> newRf {0};        // the frequency of the samples after them (0 = the same)
+
+    // The USB transfers: 32 KB = 16384 samples (7 ms at 2.4 MS/s), 24 of them waiting for the
+    // radio all the time. A program that is late for 150 ms loses nothing. (It read 256 KB at a
+    // time and asked for the next part only when the last one was done: the samples came in
+    // lumps of 55 ms, which the speaker heard, and the radio had nowhere to put them meanwhile.)
+    static constexpr int USB_BUFFER_SIZE = 2 * 16384;
+    static constexpr int USB_BUFFERS = 24;
+    static constexpr size_t AGC_WINDOW = 16 * 16384;   // bytes the AGC judges at once
+
+    // Buffers after a retune that still hold samples from before it: the one being filled while
+    // the tuner was set, and those the computer hadn't picked up yet
+    static constexpr int RETUNE_BUFFERS = 3;
+    std::atomic<bool> streamDone {true};
+
+    void wake() { { std::lock_guard<std::mutex> l(ctlMtx); } ctlCv.notify_one(); }
 
 public:
-    RtlSdrSource() : ringBuffer(8 * 1024 * 1024) {}
+    RtlSdrSource() : ringBuffer(1) {}
     ~RtlSdrSource() { close(); }
 
     static std::vector<SDRDeviceItem> getDeviceList() {
@@ -484,6 +536,7 @@ public:
             decimator.setFactor(1);
         }
         sampleRate = hwSampleRate / decimator.getFactor();
+        ringBuffer.setCapacity(iqRingSize(sampleRate));
         
         // Instead of 0 (no change), queue the current frequency so the worker forces it
         pendingCenterFreq = currentCenterFreq.load(); 
@@ -517,119 +570,151 @@ public:
         }
     }
 
-    // --- WORKER LOOP (SYNC) ---
+    // --- THE STREAM (its thread sits in rtlsdr_read_async) ---
+    static void usbCallback(unsigned char* data, uint32_t len, void* ctx) { ((RtlSdrSource*)ctx)->receive(data, len); }
+
+    void receive(const unsigned char* data, uint32_t len) {
+        if (!running || len < 2) return;
+        if (discard.load() > 0) {
+            if (discard.fetch_sub(1) == 1) {   // the next buffer is the first one on the new frequency
+                ringBuffer.clear();
+                decimator.reset();
+                agcTally = RtlSoftAgc::Tally();
+                if (const long long f = newRf.exchange(0)) currentCenterFreq = f;
+            }
+            return;
+        }
+        // Software AGC: small gain steps, the samples are not thrown away
+        agcTally.add(data, len);
+        if (agcTally.n >= AGC_WINDOW) {
+            std::lock_guard<std::mutex> l(agcMtx);
+            if (agc.judge(agcTally)) { agcGain = agc.gain(); ctlCv.notify_one(); }
+            agcTally = RtlSoftAgc::Tally();
+        }
+        const size_t samples = len / 2;
+        conv.resize(samples);
+        float* o = reinterpret_cast<float*>(conv.data());
+        for (size_t i = 0; i < samples * 2; i++) o[i] = ((float)data[i] - 127.5f) * (1.0f / 127.5f);
+        size_t outCount = 0;
+        const std::complex<float>* out = decimator.process(conv.data(), samples, outCount);
+        if (outCount > 0) ringBuffer.push(out, outCount);
+    }
+
+    void streamLoop() {
+        while (running) {
+            { std::lock_guard<std::mutex> l(hwMtx); rtlsdr_reset_buffer(dev); }
+            rtlsdr_read_async(dev, usbCallback, this, USB_BUFFERS, USB_BUFFER_SIZE);   // until cancelled, or an error
+            if (running) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+    }
+
+    // --- THE REQUESTS (frequency, gain): USB control transfers beside the running stream ---
     void workerLoop() {
-            std::vector<uint8_t> buffer(USB_BUFFER_SIZE);
-            const float inv = 1.0f / 127.5f;
+        while (running) {
+            {
+                std::unique_lock<std::mutex> l(ctlMtx);
+                ctlCv.wait_for(l, std::chrono::milliseconds(20), [this] {
+                    return !running || pendingCenterFreq != 0 || pendingGain != -999 || agcGain >= 0;
+                });
+            }
+            if (!running) break;
+            std::lock_guard<std::mutex> lock(hwMtx);
 
-            while (running) {
-            // 1. Handle frequency changes (safe tuning)
-            long long newFreq = pendingCenterFreq.exchange(0);
+            // 1. Frequency
+            const long long newFreq = pendingCenterFreq.exchange(0);
             if (newFreq != 0) {
-                if (dev) {
-                    // Give the USB/I2C controller a short break after the last bulk transfer
-                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
-                    
-                    int r = rtlsdr_set_center_freq(dev, (uint32_t)newFreq);
-                    if (r < 0) {
-                        // If the R820T/R828D tuner was busy and rejected the command, retry
-                        std::this_thread::sleep_for(std::chrono::milliseconds(15));
-                        rtlsdr_set_center_freq(dev, (uint32_t)newFreq);
+                if (rtlsdr_set_center_freq(dev, (uint32_t)newFreq) < 0) {
+                    // If the R820T/R828D tuner was busy and rejected the command, retry
+                    std::this_thread::sleep_for(std::chrono::milliseconds(15));
+                    rtlsdr_set_center_freq(dev, (uint32_t)newFreq);
+                }
+                // what is on its way was received on the old frequency, or while the tuner settled
+                newRf = newFreq;
+                discard = RETUNE_BUFFERS;
+            }
+
+            // 2. Gain
+            const int newGain = pendingGain.exchange(-999);
+            if (newGain != -999) {
+                if (newGain == -1) {
+                    // AGC: software AGC on the tuner gain (manual gain mode underneath)
+                    rtlsdr_set_agc_mode(dev, 0);
+                    // (never a USB call under agcMtx: the stream's thread completes it, and would
+                    // wait for the mutex in its callback)
+                    int first = -1;
+                    {
+                        std::lock_guard<std::mutex> l(agcMtx);
+                        agc.start();
+                        agcGain = -1;
+                        if (agc.enabled) first = agc.gain();
                     }
-                    
-                    // Reset the USB hardware buffer and our in-memory ring buffer
-                    rtlsdr_reset_buffer(dev);
-                    ringBuffer.clear();
-                    decimator.reset();
-                }
-                currentCenterFreq = newFreq;
-            }
-
-                // 2. Handle gain changes (safe gain)
-                int newGain = pendingGain.exchange(-999);
-                if (newGain != -999) {
-                    if (dev) {
-                        if (newGain == -1) {
-                            // AGC: software AGC on the tuner gain (manual gain mode underneath)
-                            rtlsdr_set_agc_mode(dev, 0);
-                            agc.start();
-                            if (agc.enabled) {
-                                rtlsdr_set_tuner_gain_mode(dev, 1);
-                                rtlsdr_set_tuner_gain(dev, agc.gain());
-                            } else {
-                                rtlsdr_set_tuner_gain_mode(dev, 0);   // no gain table: tuner AGC
-                            }
-                        } else {
-                            // Manual gain
-                            agc.stop();
-                            rtlsdr_set_tuner_gain_mode(dev, 1); 
-                            rtlsdr_set_agc_mode(dev, 0);        
-                            
-                            // Find the closest available gain
-                            int targetGain = newGain * 10;
-                            int bestGain = targetGain;
-                            int minDiff = 100000;
-                            for (int g : availableGains) {
-                                int diff = std::abs(g - targetGain);
-                                if (diff < minDiff) {
-                                    minDiff = diff;
-                                    bestGain = g;
-                                }
-                            }
-                            rtlsdr_set_tuner_gain(dev, bestGain);
-                        }
-                        // Drop stale samples after a gain change too
-                        ringBuffer.clear();
+                    if (first >= 0) {
+                        rtlsdr_set_tuner_gain_mode(dev, 1);
+                        rtlsdr_set_tuner_gain(dev, first);
+                    } else {
+                        rtlsdr_set_tuner_gain_mode(dev, 0);   // no gain table: tuner AGC
                     }
-                    currentGain = newGain;
-                }
+                } else {
+                    // Manual gain
+                    { std::lock_guard<std::mutex> l(agcMtx); agc.stop(); agcGain = -1; }
+                    rtlsdr_set_tuner_gain_mode(dev, 1);
+                    rtlsdr_set_agc_mode(dev, 0);
 
-            // 3. Synchronous read (blocks briefly, but safely)
-            int n_read = 0;
-            if (rtlsdr_read_sync(dev, buffer.data(), USB_BUFFER_SIZE, &n_read) < 0) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(10));
-                continue;
+                    // Find the closest available gain
+                    const int targetGain = newGain * 10;
+                    int bestGain = targetGain;
+                    int minDiff = 100000;
+                    for (int g : availableGains) {
+                        const int diff = std::abs(g - targetGain);
+                        if (diff < minDiff) { minDiff = diff; bestGain = g; }
+                    }
+                    rtlsdr_set_tuner_gain(dev, bestGain);
+                }
+                // Drop stale samples after a gain change too
+                int none = 0;
+                discard.compare_exchange_strong(none, 1);
+                currentGain = newGain;
             }
 
-            if (n_read > 0) {
-                // Software AGC: small gain steps, the samples are not thrown away
-                if (agc.analyse(buffer.data(), (size_t)n_read) && dev) rtlsdr_set_tuner_gain(dev, agc.gain());
-
-                int samples = n_read / 2;
-                std::vector<Complex> converted(samples);
-                
-                // Convert 8-bit unsigned -> float complex
-                for (int i = 0; i < samples; i++) {
-                    converted[i] = Complex(
-                        (buffer[i * 2] - 127.5f) * inv, 
-                        (buffer[i * 2 + 1] - 127.5f) * inv
-                    );
-                }
-                size_t outCount = 0;
-                const Complex* out = decimator.process(converted.data(), (size_t)samples, outCount);
-                if (outCount > 0) ringBuffer.push(out, outCount);
-            }
+            // 3. A step of the software AGC
+            const int g = agcGain.exchange(-1);
+            if (g >= 0) rtlsdr_set_tuner_gain(dev, g);
         }
     }
 
     void start() override {
-        if (running) return;
+        if (running || !dev) return;
         decimator.reset();
+        ringBuffer.clear();   // nothing left over from before the pause
+        agcTally = RtlSoftAgc::Tally();
+        discard = 0;
+        newRf = 0;
         running = true;
-        if (dev) rtlsdr_reset_buffer(dev);
+        streamDone = false;
+        stream = std::thread([this] { streamLoop(); streamDone = true; });
         worker = std::thread(&RtlSdrSource::workerLoop, this);
     }
 
     void stop() override {
         if (running) {
             running = false;
+            wake();
             if (worker.joinable()) worker.join();
+            // (a cancel before the transfers have started is ignored: ask until the thread is out)
+            while (!streamDone) {
+                rtlsdr_cancel_async(dev);
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            if (stream.joinable()) stream.join();
+            // a retune the stream didn't get to
+            if (const long long f = newRf.exchange(0)) currentCenterFreq = f;
         }
     }
 
     int read(Complex* buffer, int count) override { 
-        return ringBuffer.pop(buffer, count); 
+        return (int)ringBuffer.pop(buffer, count);
     }
+    long long availableSamples() override { return (long long)ringBuffer.available(); }
     
     double getSampleRate() override { return (double)sampleRate; }
     bool isHardware() override { return true; }
@@ -643,12 +728,14 @@ public:
     
     void setCenterFrequency(long long hz) override {
         pendingCenterFreq = hz;
+        wake();
     }
     // The worker sets it after clearing the buffers and before pushing the first new sample
     long long samplesCenterHz() override { return currentCenterFreq.load(); }
     
     void setGain(int db) override {
         pendingGain = db;
+        wake();
     }
     
     void setHardwareOption(std::string name, int value) override {
@@ -713,12 +800,12 @@ inline bool sdrplayApiOpen() {
 
 
 class SdrPlaySource : public IQSource {
-    bool isSelected = false; bool isInitialized = false; RingBuffer<Complex> ringBuffer; double sampleRate = 2000000.0; double hwSampleRate = 2000000.0; long long centerFreq = 100000000; std::mutex hwMtx;
+    bool isSelected = false; bool isInitialized = false; IQRing ringBuffer; double sampleRate = 2000000.0; double hwSampleRate = 2000000.0; long long centerFreq = 100000000; std::mutex hwMtx;
     sdrplay_api_DeviceT currentDevice; sdrplay_api_DeviceParamsT *deviceParams = NULL; sdrplay_api_CallbackFnsT cbFns; std::atomic<bool> running {false};
     static std::atomic<int> activeInstances;
     static std::mutex apiMtx;           // serialises sdrplay_api_Open/Close between instances and threads
-    IQDecimator decimator;              // used only by the stream callback
-    std::vector<Complex> cbBuf;
+    faststage::DecimatorIQ decimator;   // used only by the stream callback
+    std::vector<std::complex<float>> cbBuf;
 
     // Settings remembered so they can be applied again after a reconnect (guarded by hwMtx)
     std::string serial;
@@ -764,10 +851,10 @@ class SdrPlaySource : public IQSource {
             self->nextSampleNum = params->firstSampleNum + numSamples;
             self->haveSampleNum = true;
         }
-        const double scale = 1.0 / 32768.0;
         auto& buf = self->cbBuf;
         buf.resize(numSamples);
-        for (unsigned int i = 0; i < numSamples; i++) buf[i] = Complex(xi[i] * scale, xq[i] * scale);
+        float* o = reinterpret_cast<float*>(buf.data());
+        for (unsigned int i = 0; i < numSamples; i++) { o[2 * i] = (float)xi[i] * (1.0f / 32768.0f); o[2 * i + 1] = (float)xq[i] * (1.0f / 32768.0f); }
         // a retune: the API flags the first packet on the new frequency; older samples go
         // (a fallback after 0.3 s in case the flag never comes)
         const long long want = self->requestedRf.load();
@@ -781,7 +868,7 @@ class SdrPlaySource : public IQSource {
             }
         } else self->samplesSinceRequest = 0.0;
         size_t outCount = 0;
-        const Complex* out = self->decimator.process(buf.data(), numSamples, outCount);
+        const std::complex<float>* out = self->decimator.process(buf.data(), numSamples, outCount);
         if (outCount > 0) self->ringBuffer.push(out, outCount);
     }
 
@@ -847,6 +934,7 @@ class SdrPlaySource : public IQSource {
             decimator.setFactor(1);
         }
         sampleRate = hwSampleRate / decimator.getFactor();
+        ringBuffer.setCapacity(iqRingSize(sampleRate));
         deviceParams->devParams->fsFreq.fsHz = hwSampleRate; deviceParams->rxChannelA->tunerParams.rfFreq.rfHz = (double)centerFreq;
         deviceParams->rxChannelA->tunerParams.bwType = sdrplay_api_BW_1_536;
         if (hwSampleRate > 2000000) deviceParams->rxChannelA->tunerParams.bwType = sdrplay_api_BW_5_000;
@@ -957,7 +1045,7 @@ class SdrPlaySource : public IQSource {
     }
 
 public:
-    SdrPlaySource() : ringBuffer(8 * 1024 * 1024) {}
+    SdrPlaySource() : ringBuffer(1) {}
     ~SdrPlaySource() { close(); }
 
     static std::vector<SDRDeviceItem> getDeviceList() {
@@ -1026,7 +1114,8 @@ public:
         wantRunning = false;
         stopLocked();
     }
-    int read(Complex* buffer, int count) override { return ringBuffer.pop(buffer, count); }
+    int read(Complex* buffer, int count) override { return (int)ringBuffer.pop(buffer, count); }
+    long long availableSamples() override { return (long long)ringBuffer.available(); }
     double getSampleRate() override { return sampleRate; }
     long long droppedSamples() override { return dropped.load(); }
     bool isHardware() override { return true; }
@@ -1186,7 +1275,7 @@ class AudioCaptureSource : public IQSource {
     }
 
 public:
-    AudioCaptureSource() : ringBuffer(8 * 1024 * 1024) {
+    AudioCaptureSource() : ringBuffer(262144) {
         contextReady = (ma_context_init(NULL, 0, NULL, &context) == MA_SUCCESS);
     }
 
