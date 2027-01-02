@@ -267,19 +267,20 @@ class GnssAcq : public Block {
     std::vector<Hit> shown;                          // the published list (read lock-free by drawView/status)
     std::string note;                                // e.g. "sample rate too low" (pipeline thread)
 
-    static void buildCodes(std::array<std::vector<Complex>, 33>& codeFft) {
+    static void buildCodes(std::array<std::vector<CF>, 33>& codeFft) {
         for (int prn = 1; prn <= 32; prn++) {
             const std::vector<int8_t> c = CaCodes::code(prn);
             std::vector<Complex> f((size_t)M);
             for (int k = 0; k < M; k++) f[(size_t)k] = (double)c[(size_t)((long long)k * 1023 / M)];
             fft(f);
-            for (auto& v : f) v = std::conj(v);
-            codeFft[(size_t)prn] = std::move(f);
+            auto& c32 = codeFft[(size_t)prn];
+            c32.clear();
+            for (const auto& v : f) c32.emplace_back((float)v.real(), (float)-v.imag());
         }
     }
     // the correlation search itself (worker thread): returns the detected satellites
     static std::vector<Hit> searchBuf(const std::vector<CF>& buf, double rate, int K, double dmax, double cn0min,
-                                      const std::array<std::vector<Complex>, 33>& codeFft) {
+                                      const std::array<std::vector<CF>, 33>& codeFft) {
         const int msN = (int)std::llround(rate / 1000.0);
         if (msN < 16 || (int)buf.size() < msN * K) return {};
         const double dstep = 500.0;
@@ -288,37 +289,57 @@ class GnssAcq : public Block {
         const int gw = std::max(1, (int)std::llround(2.0 * M / 1023.0));   // +-2 chip guard, in bins
         const double gate = 2.5;                                            // peak / second-peak to accept
 
-        std::vector<Complex> seg((size_t)M), work((size_t)M);
-        std::vector<double> P((size_t)33 * M);                              // per-PRN power grid, this Doppler
+        fastdsp::Fft<float> ft((size_t)M);
+        std::vector<float> sr((size_t)M), si((size_t)M);                    // spectrum of one period
+        std::vector<CF> wipe((size_t)M);                                    // Doppler wipe-off
+        std::vector<float> P((size_t)33 * M);                              // per-PRN power grid, this Doppler
         struct Best { double peak = 0, second = 0, mean = 1, dop = 0, chip = 0; };
         std::array<Best, 33> best{};
 
         for (int db = 0; db < bins; db++) {
             const double fd = -dmax + db * dstep;
-            std::fill(P.begin(), P.end(), 0.0);
+            std::fill(P.begin(), P.end(), 0.0f);
+            for (int k = 0; k < M; k++) {
+                const double ph = -2.0 * PI_D * fd * ((double)k / M * Tc);
+                wipe[(size_t)k] = CF((float)std::cos(ph), (float)std::sin(ph));
+            }
             for (int ms = 0; ms < K; ms++) {
                 const size_t off = (size_t)ms * msN;
+                float* xr = ft.re();
+                float* xi = ft.im();
                 for (int k = 0; k < M; k++) {
                     const double xk = (double)k * msN / M;
                     const int i0 = (int)xk; const double fr = xk - i0;
                     const CF a = buf[off + (size_t)i0];
                     const CF b = buf[off + (size_t)std::min(i0 + 1, msN - 1)];
-                    const double re = a.real() * (1 - fr) + b.real() * fr;
-                    const double im = a.imag() * (1 - fr) + b.imag() * fr;
-                    const double ph = -2.0 * PI_D * fd * ((double)k / M * Tc);   // Doppler wipe-off
-                    seg[(size_t)k] = Complex(re, im) * Complex(std::cos(ph), std::sin(ph));
+                    const float f = (float)fr;
+                    const float re = a.real() * (1 - f) + b.real() * f;
+                    const float im = a.imag() * (1 - f) + b.imag() * f;
+                    const CF w = wipe[(size_t)k];
+                    xr[k] = re * w.real() - im * w.imag();
+                    xi[k] = re * w.imag() + im * w.real();
                 }
-                fft(seg);
+                ft.run();
+                std::copy(ft.re(), ft.re() + M, sr.begin());
+                std::copy(ft.im(), ft.im() + M, si.begin());
                 for (int prn = 1; prn <= 32; prn++) {
                     const auto& cf = codeFft[(size_t)prn];
-                    for (int k = 0; k < M; k++) work[(size_t)k] = std::conj(seg[(size_t)k] * cf[(size_t)k]);
-                    fft(work);                                             // conj(fft(conj(X))) = M * ifft(X)
-                    double* pr = &P[(size_t)prn * M];
-                    for (int k = 0; k < M; k++) { const Complex& w = work[(size_t)k]; pr[k] += w.real() * w.real() + w.imag() * w.imag(); }
+                    float* wr = ft.re();
+                    float* wi = ft.im();
+                    for (int k = 0; k < M; k++) {
+                        const float c = cf[(size_t)k].real(), d = cf[(size_t)k].imag();
+                        wr[k] = sr[(size_t)k] * c - si[(size_t)k] * d;
+                        wi[k] = -(sr[(size_t)k] * d + si[(size_t)k] * c);
+                    }
+                    ft.run();                                              // conj(fft(conj(X))) = M * ifft(X)
+                    wr = ft.re();
+                    wi = ft.im();
+                    float* pr = &P[(size_t)prn * M];
+                    for (int k = 0; k < M; k++) pr[k] += wr[k] * wr[k] + wi[k] * wi[k];
                 }
             }
             for (int prn = 1; prn <= 32; prn++) {
-                const double* pr = &P[(size_t)prn * M];
+                const float* pr = &P[(size_t)prn * M];
                 double peak = 0; int kmax = 0;
                 for (int k = 0; k < M; k++) if (pr[k] > peak) { peak = pr[k]; kmax = k; }
                 double second = 0, sum = 0; int cnt = 0;                  // second peak and noise floor, outside the guard
@@ -344,7 +365,7 @@ class GnssAcq : public Block {
         return found;
     }
     void workerLoop() {
-        std::array<std::vector<Complex>, 33> codeFft;                     // owned by the worker
+        std::array<std::vector<CF>, 33> codeFft;                     // owned by the worker
         buildCodes(codeFft);
         for (;;) {
             std::vector<CF> buf; double rate, dmax, cn0min; int K;

@@ -1,11 +1,14 @@
 #pragma once
 
 #include <vector>
+#include <memory>
 #include <complex>
 #include <cmath>
 #include <algorithm>
 #include <functional>
 #include "../../Decimator.h"
+#include "../../FastDsp.h"
+#include "FastStage.h"
 
 // =====================================================================
 //  Narrow channel receiver: cuts a few kHz out of the I/Q stream and
@@ -24,12 +27,58 @@ class NarrowChannel {
     static constexpr double PI_D = 3.14159265358979323846;
     double fs = 0.0, outRate = 0.0, cutoff = 0.0, transition = 0.0, minOver = 2.0, offsetHz = 1e18;
     double mid = 0.0;
-    C nco = C(1.0, 0.0), ncoStep = C(1.0, 0.0);
-    IQDecimator decim;
-    std::vector<double> fir;
-    std::vector<C> hist;
-    size_t histPos = 0;
-    std::vector<C> mixed;
+    faststage::Stage stage;          // mix + halfbands, in float (the filters' stopband is the limit, -74 dB)
+    int factor = 1;
+    std::vector<float> fir;
+    std::vector<float> wr, wi;       // history (taps) + the block
+    // Wide channels: the same filter as a multiplication of spectra (overlap-save). A channel
+    // wider than a quarter of the input rate can't be decimated, and 131 to 255 taps for each of
+    // millions of samples a second took a whole core.
+    static constexpr size_t FN = 2048;
+    std::unique_ptr<fastdsp::Fft<float>> ft;
+    std::vector<float> hr, hi;       // the spectrum of the taps (/ FN)
+    std::vector<float> yr, yi;       // the filtered block
+
+    void filterBlock(size_t cnt) {
+        const size_t taps = fir.size(), part = FN - taps + 1;
+        if (!ft) ft = std::make_unique<fastdsp::Fft<float>>(FN);
+        if (hr.empty()) {
+            std::fill(ft->re(), ft->re() + FN, 0.0f);
+            std::fill(ft->im(), ft->im() + FN, 0.0f);
+            std::copy(fir.begin(), fir.end(), ft->re());
+            ft->run();
+            hr.assign(ft->re(), ft->re() + FN);
+            hi.assign(ft->im(), ft->im() + FN);
+            for (size_t k = 0; k < FN; k++) { hr[k] /= (float)FN; hi[k] /= (float)FN; }
+        }
+        yr.resize(cnt); yi.resize(cnt);
+        for (size_t a = 0; a < cnt; a += part) {
+            const size_t m = std::min(part, cnt - a), len = m + taps - 1;
+            {
+                float* re = ft->re();
+                float* im = ft->im();
+                std::copy(wr.data() + a + 1, wr.data() + a + 1 + len, re);
+                std::copy(wi.data() + a + 1, wi.data() + a + 1 + len, im);
+                std::fill(re + len, re + FN, 0.0f);
+                std::fill(im + len, im + FN, 0.0f);
+            }
+            ft->run();
+            {
+                float* FASTDSP_RESTRICT re = ft->re();
+                float* FASTDSP_RESTRICT im = ft->im();
+                const float* FASTDSP_RESTRICT gr = hr.data();
+                const float* FASTDSP_RESTRICT gi = hi.data();
+                for (size_t k = 0; k < FN; k++) {   // re and im swapped: the next transform is then the inverse one
+                    const float pr = re[k] * gr[k] - im[k] * gi[k], pi = re[k] * gi[k] + im[k] * gr[k];
+                    re[k] = pi;
+                    im[k] = pr;
+                }
+            }
+            ft->run();
+            std::copy(ft->im() + taps - 1, ft->im() + taps - 1 + m, yr.data() + a);
+            std::copy(ft->re() + taps - 1, ft->re() + taps - 1 + m, yi.data() + a);
+        }
+    }
     double phase = 0.0;      // resampler position between `prev` and `cur` (0..1)
     double step = 1.0;       // input samples per output sample
     C prev = C(0.0, 0.0);
@@ -40,24 +89,27 @@ class NarrowChannel {
         // 2..4 x the output rate before the FIR (minOver 2): the linear interpolation then
         // leaves its images > 35 dB down. minOver 1 (wide channels, e.g. VDL2) is cheaper.
         while (fs / (f * 2) >= outRate * minOver) f *= 2;
-        decim.setFactor(f);
-        mid = fs / decim.getFactor();
+        factor = f;
+        stage = faststage::Stage();
+        mid = fs / factor;
         // Blackman window: transition width ~ 5.5 * rate / taps
         int taps = (int)std::ceil(5.5 * mid / std::max(1.0, transition)) | 1;
         taps = std::clamp(taps, 31, 255);
-        fir.assign(taps, 0.0);
+        std::vector<double> h(taps);
         const double fc = std::min(cutoff, mid * 0.45) / mid;
         double sum = 0.0;
         for (int i = 0; i < taps; i++) {
             const int m = i - taps / 2;
             const double s = m == 0 ? 2.0 * fc : std::sin(2.0 * PI_D * fc * m) / (PI_D * m);
             const double w = 0.42 - 0.5 * std::cos(2.0 * PI_D * i / (taps - 1)) + 0.08 * std::cos(4.0 * PI_D * i / (taps - 1));
-            fir[i] = s * w;
-            sum += fir[i];
+            h[i] = s * w;
+            sum += h[i];
         }
-        for (double& v : fir) v /= sum;
-        hist.assign(taps * 2, C(0.0, 0.0));
-        histPos = 0;
+        fir.resize(taps);
+        hr.clear();
+        for (int i = 0; i < taps; i++) fir[i] = (float)(h[i] / sum);
+        wr.assign(taps, 0.0f);
+        wi.assign(taps, 0.0f);
         step = mid / outRate;
         phase = 0.0;
         havePrev = false;
@@ -79,15 +131,16 @@ public:
         }
         if (channelOffsetHz != offsetHz) {
             offsetHz = channelOffsetHz;
-            ncoStep = std::polar(1.0, -2.0 * PI_D * offsetHz / fs);
+            stage.configureFactor(fs, offsetHz, factor);
         }
     }
 
     double inputRate() const { return fs; }
 
     void reset() {
-        decim.reset();
-        std::fill(hist.begin(), hist.end(), C(0.0, 0.0));
+        stage.reset();
+        std::fill(wr.begin(), wr.end(), 0.0f);
+        std::fill(wi.begin(), wi.end(), 0.0f);
         phase = 0.0;
         havePrev = false;
     }
@@ -95,26 +148,19 @@ public:
     // Appends the output samples to `out`
     void process(const C* in, size_t n, std::vector<std::complex<float>>& out) {
         if (fs <= 0.0 || n == 0) return;
-        const C* src = in;
-        if (offsetHz != 0.0) {   // a channel already at 0 Hz (e.g. behind a per-channel first stage) needs no mixing
-            mixed.resize(n);
-            for (size_t i = 0; i < n; i++) { mixed[i] = in[i] * nco; nco *= ncoStep; }
-            nco /= std::abs(nco);
-            src = mixed.data();
-        }
-        size_t cnt = 0;
-        const C* d = decim.process(src, n, cnt);
-        const size_t taps = fir.size();
-        auto filter = [&]() {
-            C y(0.0, 0.0);
-            const C* h = &hist[histPos];
-            for (size_t k = 0; k < taps; k++) y += h[k] * fir[k];
-            return y;
-        };
+        stage.process(in, n);   // (a channel already at 0 Hz is not mixed)
+        const size_t cnt = stage.outN(), taps = fir.size();
+        wr.resize(taps + cnt); wi.resize(taps + cnt);
+        std::copy(stage.outR(), stage.outR() + cnt, wr.begin() + taps);
+        std::copy(stage.outI(), stage.outI() + cnt, wi.begin() + taps);
+        // worth it when the block is long and many of its samples need the filter (two for an output)
+        const bool byFft = cnt >= FN && (double)taps * std::min(1.0, 2.0 / step) > 40.0;
+        if (byFft) filterBlock(cnt);
         for (size_t i = 0; i < cnt; i++) {
-            hist[histPos] = d[i];
-            hist[histPos + taps] = d[i];
-            histPos = (histPos + 1) % taps;
+            auto filter = [&]() {   // the newest sample is i; the taps are symmetric
+                if (byFft) return C(yr[i], yi[i]);
+                return C(fastdsp::dot(wr.data() + i + 1, fir.data(), taps), fastdsp::dot(wi.data() + i + 1, fir.data(), taps));
+            };
             if (!havePrev) { prev = filter(); havePrev = true; continue; }
             // The resampler's phase does not depend on the signal: work out whether this
             // interval (prev -> y) or the next one (y -> next) has an output sample. If
@@ -133,6 +179,8 @@ public:
             }
             phase = p - 1.0;
         }
+        std::copy(wr.end() - taps, wr.end(), wr.begin()); wr.resize(taps);
+        std::copy(wi.end() - taps, wi.end(), wi.begin()); wi.resize(taps);
     }
 };
 

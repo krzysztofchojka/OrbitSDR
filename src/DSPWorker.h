@@ -38,16 +38,30 @@ public:
         bool reliable = true, audioIn = false, reset = false;
     };
 
+    // DSP thread: an empty block. One that every decoder is done with, when there is one: a block
+    // is megabytes at high rates, and new memory for each costs more than filling it.
+    std::shared_ptr<Job> blank() {
+        for (auto& p : pool) if (p.use_count() == 1) {
+            std::atomic_thread_fence(std::memory_order_acquire);   // what the decoders did with it is over
+            p->iq.clear(); p->mono.clear();
+            p->reliable = true; p->audioIn = p->reset = false;
+            return p;
+        }
+        auto j = std::make_shared<Job>();
+        if (pool.size() < 8) pool.push_back(j);
+        return j;
+    }
+
     explicit DecoderRunner(SharedData& s) : shared(s) {}
     ~DecoderRunner() {
         for (auto& kv : workers) kv.second->shutdown();
     }
 
     // DSP thread: every running decoder gets the block (shared, not copied)
-    void push(Job&& j) {
+    void push(std::shared_ptr<Job> j) {
         std::vector<SDRModule*> mods;
         { std::lock_guard<std::mutex> l(shared.mtx); mods = shared.activeDecoders; }
-        auto job = std::make_shared<const Job>(std::move(j));
+        std::shared_ptr<const Job> job = std::move(j);
         for (SDRModule* m : mods) {
             if (!m || !m->enabled) continue;
             auto& w = workers[m];
@@ -122,6 +136,7 @@ private:
     };
 
     SharedData& shared;
+    std::vector<std::shared_ptr<Job>> pool;                  // DSP thread only
     std::map<SDRModule*, std::unique_ptr<Worker>> workers;   // DSP thread only
 };
 
@@ -165,13 +180,17 @@ inline void dspWorker(std::atomic<bool>& running, SharedData& shared, AudioSink&
 
     double lastSampleRate = 0;
     std::vector<Complex> iqBuffer;
-    std::vector<double> winFunc = makeWindow(FFT_SIZE);
+    const std::vector<double> winD = makeWindow(FFT_SIZE);
+    const std::vector<float> winFunc(winD.begin(), winD.end());
+    fastdsp::Fft<float> bigFft(FFT_SIZE);
     std::vector<double> localFftHistory(INTERNAL_WATERFALL_WIDTH, -100.0);
-    std::vector<Complex> fftBuffer(FFT_SIZE, {0,0});
+    std::vector<std::complex<float>> fftBuffer(FFT_SIZE, {0,0});
     int fftBufferIdx = 0;
     float squelchLevel = -150.0f;   // tuner band level for the squelch (dB)
     WavWriter recorder;
-    sf::Clock waterfallTimer;
+    using WfClock = std::chrono::steady_clock;
+    const auto WF_PERIOD = std::chrono::microseconds(33333);
+    auto waterfallDue = WfClock::now();
 
     double paceSamples = -1.0; // background file playback: samples played since paceStart
     auto paceStart = std::chrono::steady_clock::now();
@@ -357,7 +376,20 @@ inline void dspWorker(std::atomic<bool>& running, SharedData& shared, AudioSink&
         }
 
         int chunkSize = std::clamp((int)(sr / 20.0), 4096, 262144);
-        if (iqBuffer.size() != chunkSize) iqBuffer.resize(chunkSize);
+        // A radio's samples come in small parts (the SDRplay API: a thousand times a second): taken
+        // 10 ms at a time, each pass of this loop has something to do and the screen still gets
+        // its 30 rows a second.
+        if (src->isHardware()) {
+            const long long waiting = src->availableSamples();
+            if (waiting >= 0 && (double)waiting < sr * 0.01) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(std::clamp((int)((sr * 0.01 - (double)waiting) / sr * 1000.0), 1, 10)));
+                if (waiting == 0 || src->availableSamples() < (long long)(sr * 0.005)) continue;
+            }
+        }
+        // (only as much as there is: the rest would be cleared for nothing, megabytes a hundred times a second)
+        const long long ready = src->isHardware() ? src->availableSamples() : -1;
+        if (ready > 0) chunkSize = (int)std::min<long long>(chunkSize, ready);
+        iqBuffer.resize(chunkSize);
 
         // Input set to Audio (Source / Input switch): the samples already are audio, so
         // only RAW makes sense (any other demodulator would turn the audio into noise)
@@ -371,12 +403,12 @@ inline void dspWorker(std::atomic<bool>& running, SharedData& shared, AudioSink&
 
         // RDS runs only in WFM mode. Its data belongs to one station, so it is
         // cleared whenever the receiver moves to a different frequency.
-        // (the multiplex comes at the demodulator's WFM rate, see Demodulator::wfmRate)
-        const bool rdsActive = rdsOn && mode == Mode::WFM && RDSDecoder::rateSupported(demod.wfmRate);
+        // (the multiplex comes at Demodulator::mpxRate)
+        const bool rdsActive = rdsOn && mode == Mode::WFM && RDSDecoder::rateSupported(demod.mpxRate);
         demod.mpxTapEnabled = rdsActive;
         if (rdsActive) {
             long long tunedHz = centerHz + (long long)((targetFreqPct - 0.5) * sr);
-            rdsDecoder.setSampleRate(demod.wfmRate);
+            rdsDecoder.setSampleRate(demod.mpxRate);
             if (!rdsWasActive || std::llabs(tunedHz - rdsRefFreqHz) > 25000) {
                 rdsDecoder.reset();
                 rdsRefFreqHz = tunedHz;
@@ -421,19 +453,22 @@ inline void dspWorker(std::atomic<bool>& running, SharedData& shared, AudioSink&
             if (paceSamples >= 0.0) paceSamples += readCount;
             const bool shown = shared.visible;   // background tabs: no waterfall, spectrum, inspector
             if (shown) for (int i = std::max(0, readCount - FFT_SIZE); i < readCount; i++) {   // only the newest are shown
-                fftBuffer[fftBufferIdx] = iqBuffer[i];
+                fftBuffer[fftBufferIdx] = {(float)iqBuffer[i].real(), (float)iqBuffer[i].imag()};
                 fftBufferIdx = (fftBufferIdx + 1) % FFT_SIZE;
             }
 
             double freqOffset = (targetFreqPct - 0.5) * sr;
             if (audioSource) freqOffset = 0.0;   // audio: nothing to tune, keep it unshifted
-            std::vector<Complex> chunkToProcess(iqBuffer.begin(), iqBuffer.begin() + readCount);
+            iqBuffer.resize(readCount);   // (back to the full block before the next read)
+            const std::vector<Complex>& chunkToProcess = iqBuffer;
             if (shown) inspector.process(chunkToProcess, sr, freqOffset, bw, shared);
 
             if (play) {
                 // the decoders' block (their thread takes it after the demodulated audio is added below)
-                DecoderRunner::Job decJob;
+                std::shared_ptr<DecoderRunner::Job> decJobP;
                 if (anyDecoder) {
+                    decJobP = decoders.blank();
+                    DecoderRunner::Job& decJob = *decJobP;
                     decJob.t = streamTimeOf(src.get(), readCount, sr, decJob.reliable);
                     decJob.iq = chunkToProcess;
                     decJob.sr = sr;
@@ -484,14 +519,15 @@ inline void dspWorker(std::atomic<bool>& running, SharedData& shared, AudioSink&
                 }
 
                 if (anyDecoder && acrossRetune) {
-                    decodersReset = decodersReset || decJob.reset;   // a reset waits for the next block
+                    decodersReset = decodersReset || decJobP->reset;   // a reset waits for the next block
                 } else if (anyDecoder) {
+                    DecoderRunner::Job& decJob = *decJobP;
                     if (isDigitalMode(mode)) decJob.mono = demod.discTap;   // the discriminator, not the speech
                     else {
                         decJob.mono.reserve(audioData.size() / 2);
                         for (size_t i = 0; i < audioData.size(); i += 2) decJob.mono.push_back(audioData[i]);
                     }
-                    decoders.push(std::move(decJob));
+                    decoders.push(std::move(decJobP));
                 }
 
                 // Squelch: open or closed, nothing in between (no fade, no averaging of the level)
@@ -535,10 +571,28 @@ inline void dspWorker(std::atomic<bool>& running, SharedData& shared, AudioSink&
                 if (recorder.active && rMode == RecMode::AUDIO) recorder.write(audioData.data(), audioData.size());
             }
 
-            if (shown && waterfallTimer.getElapsedTime().asMilliseconds() > 33) {
-                std::vector<Complex> fftData(FFT_SIZE);
-                for(int i=0; i<FFT_SIZE; i++) fftData[i] = fftBuffer[(fftBufferIdx + i) % FFT_SIZE] * winFunc[i];
-                fft(fftData);
+            if (shown && WfClock::now() >= waterfallDue) {
+                {
+                    float* re = bigFft.re();
+                    float* im = bigFft.im();
+                    for (int i = 0; i < FFT_SIZE; i++) {
+                        const std::complex<float> v = fftBuffer[(fftBufferIdx + i) & (FFT_SIZE - 1)];
+                        re[i] = v.real() * winFunc[i];
+                        im[i] = v.imag() * winFunc[i];
+                    }
+                }
+                bigFft.run();
+                // the level of every bin in dB, index 0 = lowest frequency
+                std::vector<float>& mags = fftMags;
+                {
+                    const float* re = bigFft.re();
+                    const float* im = bigFft.im();
+                    for (int i = 0; i < FFT_SIZE; i++) {
+                        const int sh = (i + FFT_SIZE / 2) & (FFT_SIZE - 1);
+                        const float mag = std::sqrt(re[sh] * re[sh] + im[sh] * im[sh]) * (1.0f / FFT_SIZE);
+                        mags[i] = 20.0f * std::log10(mag + 1e-12f);
+                    }
+                }
 
                 double visibleFraction = 1.0 / currentZoom;
                 double viewStartPct = viewCenter - visibleFraction / 2.0;
@@ -563,9 +617,7 @@ inline void dspWorker(std::atomic<bool>& running, SharedData& shared, AudioSink&
                 for (int x = 0; x < INTERNAL_WATERFALL_WIDTH; x++) {
                     float binFloat = exactStartBin + ((float)x / INTERNAL_WATERFALL_WIDTH) * exactVisibleBins;
                     int bIdx = std::clamp((int)binFloat, 0, FFT_SIZE - 1);
-                    int shiftedIdx = (bIdx + FFT_SIZE / 2) % FFT_SIZE;
-                    float mag = std::abs(fftData[shiftedIdx]) / FFT_SIZE;
-                    float db = 20.0f * std::log10(mag + 1e-12f);
+                    const float db = mags[bIdx];
                     
                     localFftHistory[x] = localFftHistory[x] * (1.0f - alpha) + db * alpha;
                     float norm = (localFftHistory[x] - minDb) / (maxDb - minDb);
@@ -581,11 +633,6 @@ inline void dspWorker(std::atomic<bool>& running, SharedData& shared, AudioSink&
                 // Tuner band level for the scanner (full FFT, so it works at any zoom)
                 float tunerSnr = 0.0f, tunerPeak = -150.0f;
                 {
-                    std::vector<float>& mags = fftMags;
-                    for (int i = 0; i < FFT_SIZE; i++) {
-                        const int sh = (i + FFT_SIZE / 2) % FFT_SIZE;   // index 0 = lowest frequency
-                        mags[i] = 20.0f * std::log10(std::abs(fftData[sh]) / FFT_SIZE + 1e-12f);
-                    }
                     double lo = -bw / 2.0, hi = bw / 2.0;
                     if (mode == Mode::USB) { lo = 0.0; hi = bw; }
                     else if (mode == Mode::LSB) { lo = -bw; hi = 0.0; }
@@ -614,7 +661,11 @@ inline void dspWorker(std::atomic<bool>& running, SharedData& shared, AudioSink&
                         shared.tunerSnrDb = tunerSnr;
                         shared.tunerPeakDb = tunerPeak;
                         shared.tunerLevelSeq++;
-                        waterfallTimer.restart();
+                        // the next one a period after this one was due (not after it was done:
+                        // the rows came late by part of a block each, 17 to 25 a second)
+                        const auto now = WfClock::now();
+                        waterfallDue += WF_PERIOD;
+                        if (waterfallDue + WF_PERIOD < now) waterfallDue = now;
                     }
                 }
             }

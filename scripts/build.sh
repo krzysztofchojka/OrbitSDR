@@ -86,7 +86,11 @@ echo "Compiling with modules: $MODULE_SOURCES"
 # libhackrf (HackRF One / Pro): vendored in deps/hackrf, compiled once into .cache/
 . scripts/hackrf.sh
 
-$CXX -std=c++17 -O3 $SDR_FLAGS $RTL433_FLAGS $FT8LIB_FLAGS $DSDCC_FLAGS $TETRA_FLAGS $TETRACODEC_FLAGS $MIRISDR_FLAGS $HACKRF_FLAGS $FINAL_INCLUDES \
+# No errno and no floating point traps (nothing here reads them): without this the compiler can't
+# work on several samples at once in the loops with a square root or a comparison.
+MATH_FLAGS="-fno-math-errno -fno-trapping-math"
+
+$CXX -std=c++17 -O3 $MATH_FLAGS $SDR_FLAGS $RTL433_FLAGS $FT8LIB_FLAGS $DSDCC_FLAGS $TETRA_FLAGS $TETRACODEC_FLAGS $MIRISDR_FLAGS $HACKRF_FLAGS $FINAL_INCLUDES \
     $SRC_DIR/main.cpp $MODULE_SOURCES $RTL433_LIB $FT8LIB_LIB $DSDCC_LIB $TETRA_LIB $TETRACODEC_LIB $MIRISDR_LIB $HACKRF_LIB \
     -o $OUT_FILE $FINAL_LIBS $EXTRAS
 

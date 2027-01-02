@@ -380,10 +380,7 @@ struct Fir {
         const size_t n = h.size();
         hist[pos] = x; hist[pos + n] = x;
         pos = (pos + 1) % n;
-        T y = T();
-        const T* p = &hist[pos];
-        for (size_t k = 0; k < n; k++) y += p[k] * h[k];
-        return y;
+        return fastdsp::dot(&hist[pos], h.data(), n);
     }
 };
 
@@ -556,7 +553,13 @@ public:
         passOn(in[0], o, PT::Real, in[0] ? in[0]->rate : 0);
         if (!in[0] || in[0]->rate <= 0) return;
         const float k = (float)(in[0]->rate / (2.0 * PI_D));
-        for (CF v : in[0]->iq) { o.re.push_back(std::arg(v * std::conj(prev)) * k); prev = v; }
+        const auto& x = in[0]->iq;
+        o.re.resize(x.size());
+        for (size_t i = 0; i < x.size(); i++) {
+            const CF p = i ? x[i - 1] : prev;
+            o.re[i] = fastdsp::atan2f_(x[i].imag() * p.real() - x[i].real() * p.imag(), x[i].real() * p.real() + x[i].imag() * p.imag()) * k;
+        }
+        if (!x.empty()) prev = x.back();
     }
 };
 
@@ -1144,10 +1147,12 @@ public:
 
 class SpectrumBlock : public Block {
     std::vector<double> avg;
-    std::vector<Complex> buf;
+    std::vector<float> win;
+    size_t fill = 0;
     bool isIQ = true;
     double rate = 0.0;
     static constexpr size_t N = 1024;
+    fastdsp::Fft<float> ft {N};
 public:
     SpectrumBlock() { type = "spectrum"; title = "Spectrum"; category = "View"; ins = {{"in", PT::Any}};
                       addNum("avg", "Averaging", 0.3, 0.01, 1.0, 0.05, "", 2); }
@@ -1157,15 +1162,27 @@ public:
         isIQ = in[0]->type == PT::IQ;
         rate = in[0]->rate;
         const size_t n = in[0]->size();
-        for (size_t i = 0; i < n; i++) {
-            buf.emplace_back(isIQ ? Complex(in[0]->iq[i].real(), in[0]->iq[i].imag()) : Complex(in[0]->re[i], 0.0));
-            if (buf.size() < N) continue;
-            for (size_t k = 0; k < N; k++) buf[k] *= 0.5 - 0.5 * std::cos(2.0 * PI_D * k / (N - 1));
-            fft(buf);
+        if (win.empty()) for (size_t k = 0; k < N; k++) win.push_back((float)(0.5 - 0.5 * std::cos(2.0 * PI_D * k / (N - 1))));
+        for (size_t i = 0; i < n;) {
+            const size_t m = std::min(n - i, N - fill);
+            float* re = ft.re() + fill;
+            float* im = ft.im() + fill;
+            const float* w = win.data() + fill;
+            if (isIQ) { const CF* x = in[0]->iq.data() + i; for (size_t k = 0; k < m; k++) { re[k] = x[k].real() * w[k]; im[k] = x[k].imag() * w[k]; } }
+            else { const float* x = in[0]->re.data() + i; for (size_t k = 0; k < m; k++) { re[k] = x[k] * w[k]; im[k] = 0.0f; } }
+            i += m; fill += m;
+            if (fill < N) break;
+            fill = 0;
+            ft.run();
             if (avg.size() != N) avg.assign(N, 0.0);
             const double al = num("avg");
-            for (size_t k = 0; k < N; k++) avg[k] += al * (std::norm(buf[(k + N / 2) % N]) - avg[k]);
-            buf.clear();
+            const float* r = ft.re();
+            const float* q = ft.im();
+            for (size_t k = 0; k < N / 2; k++) {
+                const size_t j = k + N / 2;
+                avg[k] += al * ((double)(r[j] * r[j] + q[j] * q[j]) - avg[k]);
+                avg[j] += al * ((double)(r[k] * r[k] + q[k] * q[k]) - avg[j]);
+            }
         }
     }
     void drawView(const Draw& d, const sf::FloatRect& r) override {

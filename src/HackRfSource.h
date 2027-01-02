@@ -56,6 +56,29 @@ inline const std::vector<std::string> HACKRF_SAMPLE_RATES_TXT = {
 #include "HackRfShare.h"
 #include "HackRfBoard.h"
 
+// An idle laptop processor sleeps so deeply between two USB transfers that it needs up to a
+// millisecond to wake up, memory included. The radio can't wait that long: above about 15 MS/s
+// its buffer overflows and samples are missing (measured at 20 MS/s: 10 gaps a second, and the
+// less the program has to do, the more). Waking up every 0.3 ms keeps the processor out of these
+// states: no gaps, for about 4 % of one core. (Linux has a setting for it, /dev/cpu_dma_latency,
+// but only root may use it.) Windows can't wait that short without more cost: not used there.
+class CpuAwake {
+    std::thread t;
+    std::atomic<bool> run {false};
+public:
+    void on() {
+#ifdef __linux__
+        if (run.exchange(true)) return;
+        t = std::thread([this] { while (run) std::this_thread::sleep_for(std::chrono::microseconds(300)); });
+#endif
+    }
+    void off() {
+        run = false;
+        if (t.joinable()) t.join();
+    }
+    ~CpuAwake() { off(); }
+};
+
 class HackRfSource : public IQSource {
 public:
     static constexpr int LNA_MAX = 40, VGA_MAX = 62;   // steps of 8 and 2 dB
@@ -92,6 +115,7 @@ private:
     uint32_t gapsSeen = 0;
     long long nextGapCheck = 0, nextAttempt = 0;
     bool streaming = false;           // hackrf_start_rx() was called, hackrf_stop_rx() not yet
+    CpuAwake awake;                   // while streaming at a high rate
     long long idleSince = 0;          // open but not receiving since then
     bool lent = false;                // a transmitter has the radio
     HackRfShare::Holder holder;
@@ -106,10 +130,10 @@ private:
     bool explicitTune = false;        // control thread: the last tuning was hackrf_set_freq_explicit()
 
     // --- the stream ---
-    RingBuffer<Complex> ringBuffer;
-    IQDecimator decimator;            // rxCallback only, reset while nothing streams
+    IQRing ringBuffer;
+    faststage::DecimatorIQ decimator;            // rxCallback only, reset while nothing streams
     std::vector<float> iqBuf;
-    std::vector<Complex> cbBuf;
+    std::vector<std::complex<float>> cbBuf;
     SoftGainAgc agc {LNA_MAX + VGA_MAX, 40, -18.0f};   // 8 bits: closer to full scale than a better converter
     double sampleRate = 2000000.0, hwSampleRate = 8000000.0;
     long long loOffset = 0;           // the radio is tuned this much above the wanted frequency
@@ -152,6 +176,36 @@ private:
         return 0;
     }
 
+    // Sample n of the stream times j^(q n), q = 0 ... 3 (a shift by q quarters of the rate)
+    void turn(const float* x, float* y, size_t count, unsigned q) {
+        if (q == 0) { std::copy(x, x + 2 * count, y); return; }
+        // four samples in a row always turn the same way: as signs, and I and Q swapped or not
+        float sre[4], sim[4];
+        bool swap[4];
+        for (unsigned k = 0; k < 4; k++) {
+            const unsigned r = (rotation + q * k) & 3;
+            swap[k] = r & 1;
+            sre[k] = (r == 1 || r == 2) ? -1.0f : 1.0f;
+            sim[k] = (r == 2 || r == 3) ? -1.0f : 1.0f;
+        }
+        const size_t s0 = swap[0], s1 = swap[1], s2 = swap[2], s3 = swap[3];
+        size_t i = 0;
+        for (; i + 4 <= count; i += 4) {
+            const float* p = x + 2 * i;
+            float* o = y + 2 * i;
+            o[0] = p[s0] * sre[0];     o[1] = p[1 - s0] * sim[0];
+            o[2] = p[2 + s1] * sre[1]; o[3] = p[3 - s1] * sim[1];
+            o[4] = p[4 + s2] * sre[2]; o[5] = p[5 - s2] * sim[2];
+            o[6] = p[6 + s3] * sre[3]; o[7] = p[7 - s3] * sim[3];
+        }
+        for (; i < count; i++) {
+            const unsigned k = (unsigned)(i & 3);
+            y[2 * i] = x[2 * i + swap[k]] * sre[k];
+            y[2 * i + 1] = x[2 * i + 1 - swap[k]] * sim[k];
+        }
+        rotation = (unsigned)((rotation + q * count) & 3);
+    }
+
     void receive(const int8_t* in, size_t bytes) {
         const size_t count = halfPrec ? bytes : bytes / 2;
         lastDataMs = nowMs();
@@ -184,22 +238,24 @@ private:
         agc.analyse(iqBuf.data(), count * 2, hwSampleRate, agcOn);
 
         cbBuf.resize(count);
-        const float* iq = iqBuf.data();
+        float* iq = iqBuf.data();
+        float* out = reinterpret_cast<float*>(cbBuf.data());
         if (loOffset != 0) {
             // the wanted band is at -rate/4: times 1, j, -1, -j ...
-            for (size_t i = 0; i < count; i++) {
-                const float a = iq[2 * i], b = iq[2 * i + 1];
-                switch ((rotation + i) & 3) {
-                    case 0:  cbBuf[i] = Complex(a, b); break;
-                    case 1:  cbBuf[i] = Complex(-b, a); break;
-                    case 2:  cbBuf[i] = Complex(-a, -b); break;
-                    default: cbBuf[i] = Complex(b, -a); break;
-                }
-            }
-            rotation = (unsigned)((rotation + count) & 3);
+            turn(iq, out, count, 1);
         } else {
             double sumI = 0.0, sumQ = 0.0;
-            for (size_t i = 0; i < count; i++) { sumI += iq[2 * i]; sumQ += iq[2 * i + 1]; }
+            constexpr size_t PART = 4096;
+            for (size_t i = 0; i < count; i += PART) {
+                float a[8] = {};   // eight lanes: vectorised
+                const size_t m = std::min(PART, count - i);
+                const float* p = iq + 2 * i;
+                size_t k = 0;
+                for (; k + 4 <= m; k += 4) for (size_t j = 0; j < 8; j++) a[j] += p[2 * k + j];
+                for (; k < m; k++) { a[0] += p[2 * k]; a[1] += p[2 * k + 1]; }
+                sumI += a[0] + a[2] + a[4] + a[6];
+                sumQ += a[1] + a[3] + a[5] + a[7];
+            }
             const double mI = sumI / (double)count, mQ = sumQ / (double)count;
             const double k = dcValid ? 1.0 - std::exp(-(double)count / (hwSampleRate * 0.3)) : 1.0;
             const double fromI = dcValid ? dcI : mI, fromQ = dcValid ? dcQ : mQ;
@@ -207,27 +263,18 @@ private:
             dcQ = fromQ + k * (mQ - fromQ);
             dcValid = true;
             // in a ramp from the last estimate to the new one: no step between the buffers
-            const double sI = (dcI - fromI) / (double)count, sQ = (dcQ - fromQ) / (double)count;
-            for (size_t i = 0; i < count; i++)
-                cbBuf[i] = Complex(iq[2 * i] - (fromI + sI * (double)i), iq[2 * i + 1] - (fromQ + sQ * (double)i));
-            if (quarters & 3) {
-                // half precision, the radio not on the frequency: times j^(quarters * n)
-                const unsigned q = (unsigned)quarters & 3;
-                for (size_t i = 0; i < count; i++) {
-                    const Complex v = cbBuf[i];
-                    switch ((rotation + q * i) & 3) {
-                        case 0:  break;
-                        case 1:  cbBuf[i] = Complex(-v.imag(), v.real()); break;
-                        case 2:  cbBuf[i] = -v; break;
-                        default: cbBuf[i] = Complex(v.imag(), -v.real()); break;
-                    }
-                }
-                rotation = (unsigned)((rotation + q * count) & 3);
+            const float sI = (float)((dcI - fromI) / (double)count), sQ = (float)((dcQ - fromQ) / (double)count);
+            const float aI = (float)fromI, aQ = (float)fromQ;
+            for (int i = 0; i < (int)count; i++) {
+                iq[2 * i] -= aI + sI * (float)i;
+                iq[2 * i + 1] -= aQ + sQ * (float)i;
             }
+            // half precision, the radio not on the frequency: times j^(quarters * n)
+            turn(iq, out, count, (unsigned)quarters & 3);
         }
         size_t outCount = 0;
-        const Complex* out = decimator.process(cbBuf.data(), count, outCount);
-        if (outCount > 0) ringBuffer.push(out, outCount);
+        const std::complex<float>* ready = decimator.process(cbBuf.data(), count, outCount);
+        if (outCount > 0) ringBuffer.push(ready, outCount);
     }
 
     // ---------------------------- the radio -----------------------------
@@ -333,6 +380,7 @@ private:
         // the firmware switches the amplifier and the bias-T off when it starts and stops
         hwAmp = hwBias = -1;
         streaming = true;
+        if (hwSampleRate >= 12500000) awake.on();
         if (hackrf_start_rx(dev, rxCallback, this) != HACKRF_SUCCESS)
             std::cerr << "[HackRF] the radio didn't start receiving" << std::endl;   // service() opens it again
     }
@@ -365,6 +413,7 @@ private:
         if (explicitTune) leaveExplicit(hwFreq);
         hackrf_stop_rx(dev);   // returns after the last callback; the amplifier and the bias-T are off then
         streaming = false;
+        awake.off();
         idleSince = nowMs();
     }
 
@@ -520,7 +569,7 @@ private:
     }
 
 public:
-    HackRfSource() : ringBuffer(8 * 1024 * 1024) {
+    HackRfSource() : ringBuffer(1) {
         holder.wake = [this] { { std::lock_guard<std::mutex> lk(stMtx); dirty = true; } stCv.notify_all(); };
     }
     ~HackRfSource() { close(); }
@@ -552,6 +601,7 @@ public:
         lent = false;
         HackRfShare::get().add(&holder);
         if (!openDevice()) { HackRfShare::get().remove(&holder); return false; }
+        ringBuffer.setCapacity(iqRingSize(sampleRate));
         want = Settings();
         want.freq = samplesRf;
         quit = false;
@@ -582,6 +632,7 @@ public:
     }
 
     int read(Complex* buffer, int count) override { return (int)ringBuffer.pop(buffer, count); }
+    long long availableSamples() override { return (long long)ringBuffer.available(); }
     double getSampleRate() override { return sampleRate; }
     bool isHardware() override { return true; }
     float getAutoGainDb() override { return agcOn ? (float)(lnaNow + vgaNow) : -1.0f; }

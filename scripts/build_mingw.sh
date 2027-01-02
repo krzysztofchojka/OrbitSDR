@@ -70,7 +70,7 @@ echo "------------------------------------------"
 # --- COMPILATION ---
 "$WINDRES" -I assets assets/resource.rc -O coff -o resource.res
 
-"$CXX" -std=c++17 -O3 \
+"$CXX" -std=c++17 -O3 -fno-math-errno -fno-trapping-math \
     -DENABLE_SDRPLAY \
     -D_USE_MATH_DEFINES \
     -Wno-macro-redefined \

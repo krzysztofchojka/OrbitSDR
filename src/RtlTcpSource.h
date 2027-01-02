@@ -57,10 +57,10 @@ class RtlTcpSource : public IQSource {
     std::atomic<bool> active {false};    // play/pause (data is discarded while paused)
     std::atomic<bool> connectionLost {false};
     std::mutex sendMtx;
-    RingBuffer<Complex> ringBuffer;
+    IQRing ringBuffer;
     uint32_t sampleRate = 2048000;   // sample rate seen by the app (after decimation)
     uint32_t hwSampleRate = 2048000; // sample rate requested from the server
-    IQDecimator decimator;           // used only by the receive thread
+    faststage::DecimatorIQ decimator;           // used only by the receive thread
     RtlSoftAgc agc;                  // guarded by agcMtx (UI thread sets the mode, receive thread steps)
     std::mutex agcMtx;
 
@@ -167,9 +167,9 @@ class RtlTcpSource : public IQSource {
 
     void workerLoop() {
         std::vector<uint8_t> buf(BUF + 1);
-        std::vector<Complex> conv(BUF / 2 + 1);
+        std::vector<std::complex<float>> conv(BUF / 2 + 1);
         size_t carry = 0;                       // possible odd byte left over from the previous recv
-        const double inv = 1.0 / 127.5;
+        const float inv = 1.0f / 127.5f;
         while (running) {
             int n = recv(sock, (char*)buf.data() + carry, BUF, 0);
             if (n > 0) {
@@ -181,9 +181,9 @@ class RtlTcpSource : public IQSource {
                 }
                 size_t samples = total / 2;
                 for (size_t i = 0; i < samples; i++)
-                    conv[i] = Complex((buf[2 * i] - 127.5) * inv, (buf[2 * i + 1] - 127.5) * inv);
+                    conv[i] = {((float)buf[2 * i] - 127.5f) * inv, ((float)buf[2 * i + 1] - 127.5f) * inv};
                 size_t outCount = 0;
-                const Complex* out = decimator.process(conv.data(), samples, outCount);
+                const std::complex<float>* out = decimator.process(conv.data(), samples, outCount);
                 if (outCount > 0 && skipLeft.load() > 0) {
                     if (skipLeft.fetch_sub((long long)outCount) - (long long)outCount <= 0) {
                         ringBuffer.clear();
@@ -205,7 +205,7 @@ class RtlTcpSource : public IQSource {
     }
 
 public:
-    RtlTcpSource() : ringBuffer(4 * 1024 * 1024) {}
+    RtlTcpSource() : ringBuffer(1) {}
     ~RtlTcpSource() { close(); }
 
     // id = "host" or "host:port" (default 1234)
@@ -259,6 +259,7 @@ public:
         }
         decimator.reset();
         sampleRate = hwSampleRate / decimator.getFactor();
+        ringBuffer.setCapacity(iqRingSize(sampleRate));
         sendCmd(CMD_SAMPLERATE, hwSampleRate);
         sendCmd(CMD_FREQ, (uint32_t)centerFreq.load());
         samplesRf = centerFreq.load();
@@ -294,6 +295,7 @@ public:
     void stop() override { active = false; }
 
     int read(Complex* buffer, int count) override { return (int)ringBuffer.pop(buffer, count); }
+    long long availableSamples() override { return (long long)ringBuffer.available(); }
     double getSampleRate() override { return (double)sampleRate; }
     bool isHardware() override { return true; }
     bool isConnectionLost() const { return connectionLost; }
